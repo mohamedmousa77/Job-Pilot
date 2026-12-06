@@ -1,0 +1,12 @@
+{
+  "name": "jobpilot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "JobPilot: local command center for the JobSearch system (localhost only)",
+  "scripts": {
+    "start": "node server/main.mjs",
+    "test": "node --test test/",
+    "build:web": "cd web && npm run build"
+  }
+}

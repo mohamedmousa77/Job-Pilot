@@ -1,0 +1,10 @@
+{
+  "name": "jobsearch-system",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Mohamed Mousa - multi-agent job search system (Italy)",
+  "dependencies": {
+    "exceljs": "^4.4.0"
+  }
+}

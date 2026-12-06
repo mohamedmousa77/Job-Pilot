@@ -1,0 +1,20 @@
+# Tools allowed in unattended scheduled runs (one per line). Deny rules in .claude/settings.json still apply.
+Read(./**)
+Glob
+Grep
+WebSearch
+WebFetch
+Agent
+Task
+Bash(node tools/tracker.mjs:*)
+Bash(node tools/tracker.mjs *)
+Bash(date:*)
+Bash(ls:*)
+Bash(mkdir -p outbox/*)
+Bash(mkdir -p reports/*)
+Bash(mkdir -p logs/*)
+Bash(mkdir -p profile/proposals*)
+Edit(./outbox/**)
+Edit(./reports/**)
+Edit(./profile/proposals/**)
+Edit(./logs/runs/**)

@@ -1,0 +1,25 @@
+# Personal data and generated files never belong in this repository
+data/
+profile/
+outbox/
+reports/
+logs/
+backups/
+docs/
+.claude/
+.codex/
+CLAUDE.md
+AGENTS.md
+scheduler/prompts/
+*.xlsx
+*.xlsx.lock
+*.pdf
+*.docx
+*.log
+.env
+.env.*
+
+# dependencies and builds
+node_modules/
+jobpilot/web/dist/
+jobpilot/web/.angular/
