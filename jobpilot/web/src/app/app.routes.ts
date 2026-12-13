@@ -18,6 +18,7 @@ export const routes: Routes = [
       { path: 'command', loadComponent: () => import('./pages/command-center').then((m) => m.CommandCenterPage) },
       { path: 'applications', loadComponent: () => import('./pages/applications').then((m) => m.ApplicationsPage) },
       { path: 'applications/:id', loadComponent: () => import('./pages/application-detail').then((m) => m.ApplicationDetailPage) },
+      { path: 'emails', loadComponent: () => import('./pages/applications').then((m) => m.ApplicationsPage), data: { mode: 'emails' } },
       { path: 'emails/:id', loadComponent: () => import('./pages/email-detail').then((m) => m.EmailDetailPage) },
       { path: 'research/:id', loadComponent: () => import('./pages/research-detail').then((m) => m.ResearchDetailPage) },
       { path: 'discovery', loadComponent: () => import('./pages/discovery').then((m) => m.DiscoveryPage) },

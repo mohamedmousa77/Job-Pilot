@@ -245,6 +245,24 @@ r = run(['research-update', '--id', RID, '--status', 'Contact found', '--contact
 t('"Contact found" with a verified recruitment contact and sources', r.ok && r.status === 'Contact found', r);
 r = run(['update', '--id', RID, '--set', 'status=Blocked']);
 t('research status only through research-update', r.ok === false, r);
+// 2026-12-08: a new application to a company whose research is Blocked reopens it; leads from employer e-mails.
+r = run(['add-vacancy', '--json', JSON.stringify({ company: 'Reopen Test S.r.l.', title: 'Dev A', url: 'https://www.example-reopen.it/jobs/a', source: 'Company site', verification: 'Verified', verified_date: today() })]); const VR1 = r.vacancy_id;
+r = run(['record-manual-submission', '--id', VR1, '--date', today(), '--channel', 'Company site/ATS', '--instruction', 'Mohamed: "applied"']); const AR1 = r.app?.app_id; const RR = r.research_id;
+r = run(['research-update', '--id', RR, '--status', 'Blocked', '--reason', 'only a contact form', '--sources', 'https://example-reopen.it/careers']);
+t('research can be Blocked with a reason', r.ok && r.status === 'Blocked', r);
+r = run(['research-lead', '--app', AR1, '--address', 'noreply@ats-test.com', '--subject', 'Candidatura ricevuta']);
+t('a no-reply sender is never a lead', r.ok && /no usable/.test(r.skipped || '') && run(['get', '--id', RR]).record.status === 'Blocked', r);
+r = run(['add-vacancy', '--json', JSON.stringify({ company: 'Reopen Test S.r.l.', title: 'Dev B', url: 'https://www.example-reopen.it/jobs/b', source: 'Company site', verification: 'Verified', verified_date: today() })]); const VR2 = r.vacancy_id;
+r = run(['record-manual-submission', '--id', VR2, '--date', today(), '--channel', 'Company site/ATS', '--instruction', 'Mohamed: "applied again"']); const AR2 = r.app?.app_id;
+let rr = run(['get', '--id', RR]).record;
+t('a new application to a Blocked company reopens its research (same record, previous reason kept)', r.research_id === RR && rr.status === 'Research required' && /Previously blocked: only a contact form/.test(rr.reason) && rr.app_ids.includes(AR2), rr);
+run(['research-update', '--id', RR, '--status', 'Blocked', '--reason', 'still only a form', '--sources', 'https://example-reopen.it/careers']);
+r = run(['research-lead', '--app', AR2, '--address', 'giulia.rossi@example-reopen.it', '--name', 'Giulia Rossi', '--subject', 'Candidatura ricevuta', '--source', 'confirmation e-mail']);
+rr = run(['get', '--id', RR]).record;
+t('a lead from a confirmation e-mail reopens the research and is noted as unverified', r.ok && rr.status === 'Research required' && /LEAD name "Giulia Rossi", address giulia\.rossi@example-reopen\.it/.test(rr.notes) && /check it on the company's own site/.test(rr.notes), rr);
+r = run(['research-lead', '--app', AR2, '--address', 'giulia.rossi@example-reopen.it', '--name', 'Giulia Rossi', '--subject', 'Candidatura ricevuta', '--source', 'confirmation e-mail']);
+t('the same lead is recorded only once', r.ok && r.duplicate === true, r);
+t('a lead never creates a contact or a draft', !run(['list', '--sheet', 'Contacts', '--limit', '500']).rows.some(c => c.email === 'giulia.rossi@example-reopen.it'), null);
 const fuOk = draftFile('fu-ok.md', { kind: 'followup1', app_id: AM, to: 'hr@example-test.it', channel: 'Email', subject: 'Candidatura', attachments: goodRef }, BODY);
 r = run(['add-draft', '--json', JSON.stringify({ file: fuOk, kind: 'followup1', app_id: AM })]); const DOK = r.draft_id;
 const fuBad = draftFile('fu-bad.md', { kind: 'followup2', app_id: AM, to: 'hr@example-test.it', channel: 'Email', subject: 'Candidatura', attachments: `${cvRel}#0000000000000000` }, BODY);

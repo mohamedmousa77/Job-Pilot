@@ -10,6 +10,7 @@ import { Api } from '../core/api';
 const NAV = [
   { path: '/command', key: 'nav.command', icon: 'M3 12l9-8 9 8M5 10v10h14V10' },
   { path: '/applications', key: 'nav.applications', icon: 'M4 6h16M4 12h16M4 18h10' },
+  { path: '/emails', key: 'nav.emails', icon: 'M3 6h18v12H3zM3 6l9 7l9-7' },
   { path: '/discovery', key: 'nav.discovery', icon: 'M11 4a7 7 0 1 1 0 14a7 7 0 0 1 0-14zM20 20l-4-4' },
   { path: '/agents', key: 'nav.agents', icon: 'M12 3a4 4 0 1 1 0 8a4 4 0 0 1 0-8zM4 21a8 8 0 0 1 16 0' },
   { path: '/statistics', key: 'nav.statistics', icon: 'M5 20V10M12 20V4M19 20v-7' },

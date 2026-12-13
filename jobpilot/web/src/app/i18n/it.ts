@@ -4,7 +4,7 @@ import { xIt } from './x';
 // Typed against the English dictionary: a missing or extra key fails the build.
 export const it: Dict = {
   app: { name: 'JobPilot', tagline: 'Il tuo centro di comando personale per la ricerca di lavoro, con l’IA' },
-  nav: { command: 'Centro di comando', applications: 'Candidature', discovery: 'Ricerca offerte', agents: 'Agenti', statistics: 'Statistiche', settings: 'Impostazioni', signOut: 'Esci' },
+  nav: { command: 'Centro di comando', applications: 'Candidature', emails: 'E-mail', discovery: 'Ricerca offerte', agents: 'Agenti', statistics: 'Statistiche', settings: 'Impostazioni', signOut: 'Esci' },
   common: {
     loading: 'Caricamento…', retry: 'Riprova', error: 'Si è verificato un errore', none: 'Nessuno', unknown: 'Sconosciuto', notAvailable: 'Non disponibile',
     phase: 'Fase', plannedIn: 'Prevista nella fase {n}', open: 'Apri', cancel: 'Annulla', confirm: 'Conferma', save: 'Salva', yes: 'Sì', no: 'No',

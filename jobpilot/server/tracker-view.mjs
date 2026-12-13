@@ -33,7 +33,9 @@ export async function overview({ minFit = 70 } = {}) {
   const d = dashboard(db, ref).counts;
   const isToday = (ts) => String(ts || '').startsWith(ref);
   const approvedInvalid = db.Applications.filter(a => a.status === 'Approved').map(a => ({ id: a.app_id, ...safe(() => approvalStatus(db, a.app_id)) })).filter(x => x.valid === false);
-  const failedTasks = db.Tasks.filter(t => t.status === 'failed' && daysBetween(String(t.finished_at || t.claimed_at).slice(0, 10), ref) <= 7);
+  // 2026-12-11: a failed run that a later run of the same task completed (e.g. retried after a network outage) is no longer a problem
+  const redone = (t) => db.Tasks.some(x => x !== t && x.type === t.type && x.status === 'done' && String(x.claimed_at) > String(t.claimed_at));
+  const failedTasks = db.Tasks.filter(t => t.status === 'failed' && daysBetween(String(t.finished_at || t.claimed_at).slice(0, 10), ref) <= 7 && !redone(t));
   const staleClaims = db.Tasks.filter(t => t.status === 'claimed' && (Date.now() - new Date(String(t.claimed_at).replace(' ', 'T')).getTime()) > 6 * 3600000);
   const disk = diskStatus();
   const activity = [
@@ -52,6 +54,13 @@ export async function overview({ minFit = 70 } = {}) {
     date: ref,
     // Separate figures, never added together: each one is the length of an id list (funnel) the user can open.
     metrics: {
+      apps_ready: fn.apps_ready.length,
+      emails_ready: fn.followups_awaiting.length,
+      emails_to_send: fn.emails_approved_unsent.length,
+      to_decide: fn.to_decide.length,
+      open_today: fn.open_today.length,
+      unconfirmed_today: fn.unconfirmed_today.length,
+      closed_today: fn.closed_today.length,
       vacancies_discovered: fn.discovered_today.length,
       vacancies_evaluated: fn.evaluated_today.length,
       suitable_vacancies: fn.suitable.length,

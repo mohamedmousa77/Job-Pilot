@@ -96,7 +96,7 @@ export function reviseDraft(db, { id, reason = '', by = 'agent', via = 'tracker'
   Object.assign(d, { version: String(version), body_hash: hash, status: 'Awaiting approval', approved_hash: '' });
   for (const k of ['to', 'channel', 'subject']) if (meta[k]) d[k] = meta[k];
   // A message without a verified recipient stays parked (it is not "awaiting approval").
-  if (isMessageDraft(d) && !verifiedRecipient(db, meta.to || d.to, appIdsOf(d).map(x => find(db, 'Applications', x)?.company_key).filter(Boolean)).ok) d.status = 'Research required';
+  if (isMessageDraft(d) && !isLinkedInDraft({ ...d, channel: meta.channel || d.channel }) && !verifiedRecipient(db, meta.to || d.to, appIdsOf(d).map(x => find(db, 'Applications', x)?.company_key).filter(Boolean)).ok) d.status = 'Research required';
   history(db, { item_type: d.kind && PACKAGE_KINDS.includes(d.kind) ? 'application' : 'email', item_id: id, action: 'edited', by, via, version, details: [reason, requested_by && `requested by ${requested_by}`, wasApproved && 'previous approval invalidated: needs re-approval'].filter(Boolean).join(' | '), snapshot: snap });
   return { ok: true, id, version, status: d.status, reapproval_needed: true, was_approved: wasApproved };
 }
@@ -245,6 +245,31 @@ const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 export const addressOf = (to) => ((String(to || '').match(EMAIL_RE) || [])[0] || '').toLowerCase();
 export const appIdsOf = (d) => String(d?.app_id || '').split(',').map(s => s.trim()).filter(Boolean);
 export const isMessageDraft = (d) => !PACKAGE_KINDS.includes(d.kind);
+// Mohamed, 2026-12-11: an application sent BY E-MAIL is shown in E-mails too (approved/sent through its application).
+export const isListedEmail = (d) => isMessageDraft(d) || d.kind === 'application-email';
+// Mohamed, 2026-12-12: LinkedIn messages to the recruiter he found on the posting are listed and approved like
+// e-mails; JobPilot never sends them (no LinkedIn automation): he copies the approved text, sends it himself, and
+// clicks "Mark as sent".
+export const LINKEDIN_CHANNEL = 'LinkedIn message';
+export const isLinkedInDraft = (d) => String(d?.channel || '').trim() === LINKEDIN_CHANNEL;
+export function linkedinUrl(u) {
+  const m = String(u || '').trim().match(/^https?:\/\/(?:[a-z]{2,3}\.)?linkedin\.com\/in\/([^/?#\s]+)\/?(?:[?#].*)?$/i);
+  return m ? `https://www.linkedin.com/in/${decodeURIComponent(m[1]).toLowerCase()}/` : '';
+}
+function linkedinState(db, d, meta, body, problems, apps) {
+  const url = linkedinUrl(meta.linkedin);
+  const c = url && db.Contacts.find(x => linkedinUrl(x.linkedin_url) === url);
+  if (!url) problems.push('no LinkedIn profile URL of the recipient');
+  else if (!c) problems.push(`${url} is not a recorded contact`);
+  else if (!String(c.info_source || '').trim()) problems.push(`${c.contact_id} has no recorded source`);
+  else { const keys = apps.filter(Boolean).map(a => a.company_key).filter(Boolean); if (keys.length && c.company_key && !keys.includes(c.company_key)) problems.push(`${c.contact_id} belongs to ${c.company}, not to this application's company`); }
+  if (body.replace(/\s+/g, ' ').trim().length < 80) problems.push('message is empty or incomplete');
+  const ph = (body + ' ' + (meta.connect_note || '')).match(PLACEHOLDER) || []; if (ph.length) problems.push(`placeholders to complete: ${[...new Set(ph)].join(' ')}`);
+  if (meta.connect_note && String(meta.connect_note).length > 200) problems.push(`connection note is ${String(meta.connect_note).length} characters (LinkedIn allows 200 on free accounts)`);
+  let state = STATE_OF_STATUS[d.status] || (problems.length ? 'incomplete' : 'ready');
+  return { state, ready: state === 'ready', problems, channel: 'linkedin', recipient: c && !problems.length ? { linkedin: url, contact_id: c.contact_id, name: c.name, source: c.info_source, purpose: c.contact_purpose } : null, recipient_problem: problems[0] || null, research_id: researchFor(db, d)?.research_id || null, research_status: researchFor(db, d)?.status || null, attachments: [], linkedin: url, connect_note: meta.connect_note || '' };
+}
+
 // company keys are already normalized (legal forms, Gruppo/Group, punctuation removed): compare exactly, never by substring
 const sameCompany = (a, b) => !!a && !!b && a === b;
 export function verifiedRecipient(db, to, companyKeys = []) {
@@ -268,12 +293,13 @@ export function researchFor(db, d) {
 const STATE_OF_STATUS = { 'Sent by user': 'sent', Approved: 'approved', Discarded: 'discarded', Superseded: 'superseded', 'Rejected by Mohamed': 'rejected' };
 // One e-mail draft: its workflow state and every reason it is not ready.
 export function emailState(db, d) {
-  if (!isMessageDraft(d)) return { state: 'package', ready: false, problems: [] };
+  if (!isListedEmail(d)) return { state: 'package', ready: false, problems: [] };
   const problems = []; let meta = {}, body = '';
   try { ({ meta, body } = readDraft(d.file)); } catch { problems.push('draft file not found'); }
   const ids = appIdsOf(d); const apps = ids.map(id => find(db, 'Applications', id));
   if (apps.some(a => !a)) problems.push(`linked application not found (${ids.join(', ')})`);
   if (!ids.length && d.kind !== 'outreach') problems.push('no associated application');
+  if (isLinkedInDraft({ channel: meta.channel || d.channel })) return linkedinState(db, d, meta, body, problems, apps);
   if (!/e-?mail/i.test(meta.channel || d.channel || '')) problems.push(`channel "${meta.channel || d.channel || '-'}" is not e-mail (JobPilot sends e-mails only)`);
   const keys = apps.filter(Boolean).map(a => a.company_key).filter(Boolean);
   const rcpt = verifiedRecipient(db, meta.to || d.to, keys);
@@ -305,13 +331,43 @@ export function openResearch(db, { app_ids = [], company = '', by = 'system', no
   const existing = db.Contact_Research.find(r => r.status !== 'Discarded' && sameCompany(r.company_key, key));
   if (existing) {
     const merged = joinIds(splitIds(existing.app_ids), apps.map(a => a.app_id));
-    if (merged !== existing.app_ids) { existing.app_ids = merged; existing.updated = today(); if (existing.status === 'Contact found' || existing.status === 'Blocked') existing.notes = [existing.notes, `[${today()}] new application(s) linked: ${apps.map(a => a.app_id).join(',')}`].filter(Boolean).join(' || '); }
+    if (merged !== existing.app_ids) {
+      const added = apps.map(a => a.app_id).filter(id => !splitIds(existing.app_ids).includes(id));
+      existing.app_ids = merged; existing.updated = today();
+      if (existing.status === 'Contact found' || existing.status === 'Blocked') existing.notes = [existing.notes, `[${today()}] new application(s) linked: ${added.join(',')}`].filter(Boolean).join(' || ');
+      // A new application to a company whose research was Blocked reopens it (Mohamed, 2026-12-08): the site may have
+      // changed and the new posting may name a recruiter. The previous result stays in reason/notes and in the history.
+      if (existing.status === 'Blocked' && added.length) {
+        existing.status = 'Research required';
+        existing.reason = `Reopened ${today()} for ${added.join(',')}. Previously blocked: ${existing.reason || '(no reason)'}`.slice(0, 1500);
+        history(db, { item_type: 'research', item_id: existing.research_id, action: 'research-reopened', by, via: 'tracker', details: `new application(s) ${added.join(',')}` });
+      }
+    }
     return { ok: true, existing: true, research_id: existing.research_id, status: existing.status };
   }
   const rec = { research_id: nextId(db, 'Contact_Research'), created: today(), company: name, company_key: key, app_ids: apps.map(a => a.app_id).join(','), status: 'Research required', official_site: '', careers_url: '', contact_ids: '', alternatives: '', sources: '', reason: '', draft_ids: '', updated: today(), by, notes };
   db.Contact_Research.push(rec);
   history(db, { item_type: 'research', item_id: rec.research_id, action: 'research-opened', by, via: 'tracker', details: `${name}${rec.app_ids ? ` (${rec.app_ids})` : ''}` });
   return { ok: true, research_id: rec.research_id, status: rec.status };
+}
+// A lead from an e-mail the employer sent Mohamed (e.g. the confirmation after a submission): a recruiter's name or a
+// company address. It is NOT a verified contact: it reopens/keeps the research open so the HR agent checks it
+// (Mohamed, 2026-12-08). No-reply addresses are never leads. Each lead is recorded once.
+export const NOREPLY = /(^|[._+-])(no-?reply|do-?not-?reply|notifications?|notifiche|mailer-daemon|postmaster|bounces?|alerts?)([._+-]|@)/i;
+export function addResearchLead(db, { app_id, address = '', name = '', subject = '', date = '', source = 'e-mail', by = 'jobpilot' }) {
+  const app = find(db, 'Applications', app_id); if (!app) fail(`${app_id} not found`);
+  const addr = String(address || '').trim().toLowerCase();
+  const usableAddr = addr && !NOREPLY.test(addr) ? addr : '';
+  const lead = [name && `name "${String(name).slice(0, 80)}"`, usableAddr && `address ${usableAddr}`].filter(Boolean).join(', ');
+  if (!lead) return { ok: true, skipped: 'no usable name or address (no-reply sender)' };
+  const o = openResearch(db, { app_ids: [app_id], by });
+  const r = find(db, 'Contact_Research', o.research_id);
+  if (String(r.notes || '').includes(`LEAD ${lead}`)) return { ok: true, research_id: r.research_id, duplicate: true };
+  r.notes = [r.notes, `LEAD ${lead} (from ${source} "${String(subject).slice(0, 120)}" ${date}; check it on the company's own site before use)`].filter(Boolean).join(' || ');
+  if (r.status === 'Blocked') { r.status = 'Research required'; r.reason = `Reopened ${today()}: new lead. Previously blocked: ${r.reason || '(no reason)'}`.slice(0, 1500); }
+  r.updated = today();
+  history(db, { item_type: 'research', item_id: r.research_id, action: 'research-lead', by, via: 'jobpilot', details: lead });
+  return { ok: true, research_id: r.research_id, lead, status: r.status };
 }
 export function updateResearch(db, { id, by = 'agent', ...f }) {
   const r = find(db, 'Contact_Research', id); if (!r) fail(`${id} not found`);
@@ -324,8 +380,8 @@ export function updateResearch(db, { id, by = 'agent', ...f }) {
   if (f.draft_ids) r.draft_ids = joinIds(splitIds(r.draft_ids), splitIds(f.draft_ids));
   const status = f.status || r.status;
   if (status === 'Contact found') {
-    const ok = splitIds(r.contact_ids).map(c => find(db, 'Contacts', c)).filter(c => c && c.email_verification === 'verified' && RECRUITMENT_PURPOSES.includes(c.contact_purpose) && c.email);
-    if (!ok.length) fail('"Contact found" needs at least one contact with a verified recruitment e-mail and its source (add-contact first)');
+    const ok = splitIds(r.contact_ids).map(c => find(db, 'Contacts', c)).filter(c => c && RECRUITMENT_PURPOSES.includes(c.contact_purpose) && String(c.info_source || '').trim() && ((c.email_verification === 'verified' && c.email) || linkedinUrl(c.linkedin_url)));
+    if (!ok.length) fail('"Contact found" needs at least one recruitment contact with its source: a verified e-mail, or the recruiter LinkedIn profile (add-contact first)');
   }
   if (status === 'Blocked' && !String(r.reason || '').trim()) fail('"Blocked" needs a reason (what was checked and why no permitted channel exists)');
   if (['Contact found', 'Blocked'].includes(status) && !String(r.sources || '').trim()) fail(`"${status}" needs the sources checked (URLs)`);
@@ -573,4 +629,118 @@ export function dashboard(db, ref = today()) {
     md,
     counts: { new_vacancies: newVac.length, shortlist_open: shortlistOpen.length, applications_awaiting: appsAwaiting.length, emails_awaiting: emailsAwaiting.length, contact_research: research.length, to_send: waiting.approved_emails_to_send.length, to_submit: waiting.approved_applications_to_submit.length, due: due.length, recent_responses: responses.length, live_processes: live.length },
   };
+}
+
+// ------------------------------------------------------------------ LinkedIn message to the recruiter (no agent)
+// Mohamed, 2026-12-12: "If I paste the url it should prepare the msg directly". He pastes the recruiter's LinkedIn
+// profile from the posting ("Team di selezione" / "Meet the hiring team"); the contact is recorded with that source and
+// the message is written from his e-mail style and the approved CV facts only. Nothing is sent: he approves it, copies
+// it into LinkedIn himself, then clicks "Mark as sent".
+const PUGLIA = /\b(puglia|apulia|bari|lecce|taranto|brindisi|foggia|barletta|andria|trani|bat|molfetta|monopoli|altamura|bisceglie|manfredonia|cerignola|san severo|bitonto|modugno|casarano|gallipoli|martina franca|fasano|ostuni)\b/i;
+const portalOf = (a) => String(a.channel || a.source || '').replace(/^(manual|automated)\s*-\s*/i, '').replace(/\(.*?\)/g, '').trim();
+const cityOf = (a) => String(a.location || '').split(/[,(/|]/)[0].replace(/\b(remote|da remoto|ibrido|hybrid|italia|italy)\b/gi, '').trim();
+// Style v3 (Mohamed, 2026-12-12, approved after combining his two models and two reviews): "Gentile <full name>" (sent at
+// any time of day), "appena" only when the application is at most 2 days old, what the project proves (a complete product,
+// end to end) instead of a raw count, relocation "in tempi brevi" (available immediately per the CV), and a light invitation
+// to talk instead of asking for a verdict. Short for mobile. Never "senior" or "Azure" as his skill; nothing invented: the
+// reason sentence appears only when Mohamed types it. style "referral": a friendly note to an employee (not the hiring team).
+const cleanCompany = (c) => String(c || '').split('|')[0].replace(/\s+-\s+client not named.*$/i, '').trim();
+const cleanTitle = (t) => String(t || '').split('|')[0].trim();
+export function nameFromLinkedIn(url) {
+  const m = String(linkedinUrl(url)).match(/\/in\/([^/]+)\/$/); if (!m) return '';
+  const parts = m[1].split('-').filter(p => /^[a-zà-ÿ]{2,}$/i.test(p));
+  return parts.length >= 2 && m[1].includes('-') ? parts.map(p => p[0].toUpperCase() + p.slice(1)).join(' ') : '';
+}
+const NAME_TODO = '[DA COMPLETARE: nome]';
+// The candidate's own details (name, website, proof sentence, home region) live in profile/linkedin-message.json, not in
+// the code. Missing values become [TO COMPLETE ...] placeholders, which block "Mark as sent".
+function messageProfile() {
+  const f = path.join(ROOT, 'profile', 'linkedin-message.json');
+  const p = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : {};
+  const todo = (x) => `[TO COMPLETE: ${x} in profile/linkedin-message.json]`;
+  const lang = (l) => ({ proof: p[l]?.proof || todo(`${l}.proof`), stack: p[l]?.stack || todo(`${l}.stack`), home: p[l]?.home || '' });
+  return { name: p.name || todo('name'), site: p.site || '', it: lang('it'), en: lang('en') };
+}
+export function linkedinMessageText({ a, apps = null, name = '', lang = 'it', reason = '', style = 'recruiter', ref = today() }) {
+  const P = messageProfile(); const sig = [P.name, P.site].filter(Boolean).join('\n');
+  const list = apps && apps.length ? apps : [a];
+  const company = cleanCompany(a.company);
+  const titles = list.map(x => cleanTitle(x.title));
+  const roleIt = titles.length > 1 ? `per le posizioni di ${titles.slice(0, -1).join(', ')} e ${titles.at(-1)}` : `per la posizione di ${titles[0]}`;
+  const roleEn = titles.length > 1 ? `for the ${titles.slice(0, -1).join(', ')} and ${titles.at(-1)} positions` : `for the ${titles[0]} position`;
+  const city = cityOf(a);
+  const remote = /remot/i.test(a.work_mode || '') || /full[- ]?remote|da remoto/i.test(a.location || '');
+  const relocate = city && !remote && !PUGLIA.test(a.location || '');
+  const just = a.applied_date && daysBetween(a.applied_date, ref) <= 2;
+  name = String(name || '').trim();
+  reason = String(reason || '').replace(/\s+/g, ' ').trim().replace(/[.!]+$/, '');
+  if (lang === 'en') {
+    const hi = `Dear ${name || NAME_TODO},`;
+    const extra = [reason && `What caught my attention in particular is ${reason}.`, relocate && P.en.home && `I live in ${P.en.home} and can relocate to ${city} at short notice.`].filter(Boolean).join(' ');
+    const body = style === 'referral' ? [hi,
+      `I saw that you work at ${company} and I have ${just ? 'just ' : ''}applied ${roleEn}.`, [P.en.proof, extra].filter(Boolean).join(' '),
+      'If you have a moment, I would love to hear what it is like to work in your team. And if, after looking at my profile, you think it makes sense, I would be really grateful if you could mention my application to the people handling the selection.',
+      'Thank you either way, and all the best,\n' + sig].join('\n\n')
+    : [hi, `I have ${just ? 'just ' : ''}applied ${roleEn} at ${company} and wanted to introduce myself directly as well.`, [P.en.proof, extra].filter(Boolean).join(' '),
+      'I would be glad to tell you more about my background: would you be open to a short call, online as well, in the coming days?',
+      'Thank you for your time and all the best,\n' + sig].join('\n\n');
+    const notes = [`Dear ${name || 'Sir/Madam'}, I have applied ${roleEn} at ${company}. ${P.en.stack}: I would be glad to connect. ${P.name}`, `Dear ${name || 'Sir/Madam'}, I have applied ${roleEn} at ${company}: I would be glad to connect. ${P.name}`];
+    return { body, note: notes.find(n => n.length <= 200) || '' };
+  }
+  const hi = `Gentile ${name || NAME_TODO},`;
+  const extra = [reason && `Mi ha colpito in particolare ${reason}.`, relocate && P.it.home && `Risiedo in ${P.it.home} e posso trasferirmi a ${city} in tempi brevi.`].filter(Boolean).join(' ');
+  const body = style === 'referral' ? [hi,
+    `ho visto che lavora in ${company} e mi sono ${just ? 'appena ' : ''}candidato ${roleIt}.`, [P.it.proof, extra].filter(Boolean).join(' '),
+    'Se ha un momento, mi farebbe piacere sapere com’è lavorare nel vostro team. E se, dopo aver dato un’occhiata al mio profilo, lo ritenesse opportuno, le sarei davvero grato se potesse segnalare la mia candidatura a chi si occupa della selezione.',
+    'Grazie in ogni caso per l’attenzione e buon lavoro,\n' + sig].join('\n\n')
+  : [hi, `ho ${just ? 'appena ' : ''}inviato la mia candidatura ${roleIt} presso ${company} e desideravo presentarmi anche direttamente.`, [P.it.proof, extra].filter(Boolean).join(' '),
+    'Mi farebbe piacere raccontarle meglio il mio percorso: le andrebbe un breve confronto, anche online, nei prossimi giorni?',
+    'Grazie per l’attenzione e buon lavoro,\n' + sig].join('\n\n');
+  const g = name ? `Gentile ${name}` : 'Salve';
+  const short = P.it.stack.split(' (')[0];
+  const notes = style === 'referral'
+    ? [`${g}, ho visto che lavora in ${company}, dove mi sono candidato ${roleIt}. ${short}: sarei lieto di collegarmi. ${P.name}`, `${g}, mi sono candidato in ${company}: sarei lieto di collegarmi. ${P.name}`]
+    : [`${g}, ho inviato la mia candidatura ${roleIt} presso ${company}. ${P.it.stack}: sarei lieto di collegarmi. ${P.name}`, `${g}, ho inviato la mia candidatura ${roleIt} presso ${company}: sarei lieto di collegarmi. ${P.name}`, `${g}, mi sono candidato in ${company}: sarei lieto di collegarmi. ${P.name}`];
+  return { body, note: notes.find(n => n.length <= 200) || '' };
+}
+export function prepareLinkedInMessage(db, { app_id, url, name = '', reason = '', style = 'recruiter', also = [], via = 'jobpilot' }) {
+  if (!['recruiter', 'referral'].includes(style)) fail('style must be recruiter|referral');
+  const a = find(db, 'Applications', app_id); if (!a) fail(`${app_id} not found`);
+  if (PRE_SUBMIT_APP_STATUSES.includes(a.status) || CLOSED_APP_STATUSES.includes(a.status)) fail(`${app_id} is "${a.status}": a follow-up message is prepared only for a submitted, open application.`);
+  const li = linkedinUrl(url); if (!li) fail('Paste the recruiter\'s LinkedIn profile link (https://www.linkedin.com/in/...).');
+  name = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 80) || nameFromLinkedIn(url);
+  const extra = (also || []).map(id => find(db, 'Applications', id) || fail(`${id} not found`));
+  // no duplicate follow-ups: one active follow-up per application, whatever the channel
+  const kind = Number(a.followups_sent || 0) >= 1 ? 'followup2' : 'followup1';
+  const active = db.Outbox.find(x => appIdsOf(x).includes(app_id) && ['followup1', 'followup2'].includes(x.kind) && [...ACTIVE_DRAFT_STATUSES, 'Research required'].includes(x.status));
+  if (active && isLinkedInDraft(active) && linkedinUrl(readDraft(active.file).meta.linkedin) === li) return { ok: true, existing: active.draft_id, draft_id: active.draft_id };
+  if (active) fail(`A follow-up for ${app_id} already exists (${active.draft_id}, ${active.channel || '-'}, ${active.status}). Delete it in E-mails first if you prefer to write to the recruiter on LinkedIn.`, { existing: active.draft_id });
+  preChange(`before-linkedin-${app_id}`);
+  // contact: the recruiter Mohamed found on the posting (source recorded, nothing guessed)
+  let c = db.Contacts.find(x => linkedinUrl(x.linkedin_url) === li);
+  if (!c) {
+    c = { contact_id: nextId(db, 'Contacts'), name, company: a.company, role: style === 'referral' ? 'Works at the company (not the hiring team): possible referral' : 'Recruiter / hiring team (LinkedIn posting)', city: '', linkedin_url: li, email: '', phone: '', related_app_ids: app_id, related_url: a.url || '', outreach_status: '', outreach_date: '', info_source: `Mohamed, ${today()}: recruiter shown on the LinkedIn job posting${a.url ? ` (${a.url})` : ''}, profile pasted in JobPilot`, origin: `mohamed:${via}`, notes: '', company_key: a.company_key || companyKey(a.company), email_verification: '', contact_purpose: style === 'referral' ? 'other' : 'hr-person' };
+    db.Contacts.push(c);
+  } else {
+    if (name && !c.name) c.name = name;
+    c.related_app_ids = joinIds(splitIds(c.related_app_ids), [app_id], extra.map(x => x.app_id));
+    if (!c.contact_purpose) c.contact_purpose = 'hr-person';
+  }
+  a.contact_ids = joinIds(splitIds(a.contact_ids), [c.contact_id]);
+  const lang = /CV_EN/i.test(a.cv_version || '') ? 'en' : 'it';
+  const { body, note } = linkedinMessageText({ a, apps: [a, ...extra], name: name || c.name, lang, style, reason: String(reason || '').slice(0, 200) });
+  const slug = String(a.company_key || companyKey(a.company) || 'company').replace(/[^a-z0-9]+/gi, '-').toLowerCase().slice(0, 40);
+  const file = `outbox/followups/${today()}/${app_id}-${slug}-linkedin.md`;
+  fs.mkdirSync(path.dirname(resolvePath(file)), { recursive: true });
+  const allIds = [app_id, ...extra.map(x => x.app_id)].join(',');
+  const meta = { kind, app_id: allIds, contact_id: c.contact_id, channel: LINKEDIN_CHANNEL, to: `${name || c.name || 'Recruiter'} <${li}>`, linkedin: li, subject: `(LinkedIn message) ${a.title}`, lang, ...(note ? { connect_note: note } : {}), note: 'LinkedIn: JobPilot does not send it. After approval: copy the text, send it yourself on LinkedIn (if you are not connected yet, send the connection request with the short note), then click "Mark as sent".' };
+  writeDraft(file, meta, body + '\n');
+  const r = addDraft(db, { file, kind, app_id: allIds, contact_id: c.contact_id, channel: LINKEDIN_CHANNEL, to: meta.to, subject: meta.subject }, { agent: via });
+  // the employer research is answered: the recruiter is known (no agent time spent looking for an e-mail address)
+  const research = researchFor(db, { app_id, draft_id: r.draft_id });
+  if (style !== 'referral' && research && !['Contact found', 'Discarded'].includes(research.status)) {
+    updateResearch(db, { id: research.research_id, by: via, status: 'Contact found', contact_ids: c.contact_id, draft_ids: r.draft_id, sources: research.sources || a.url || li, reason: `Recruiter on LinkedIn given by Mohamed (${c.contact_id}); follow-up by LinkedIn message ${r.draft_id}` });
+  }
+  history(db, { item_type: 'email', item_id: r.draft_id, action: 'prepared', by: 'jobpilot', via, details: `LinkedIn message to ${c.contact_id} ${li} for ${app_id}, prepared on Mohamed's request (profile pasted in JobPilot)` });
+  return { ok: true, draft_id: r.draft_id, contact_id: c.contact_id, research_id: research?.research_id || null };
 }

@@ -221,3 +221,24 @@ a.metric.link:hover { outline: 2px solid var(--accent, #2f6fde); outline-offset:
 .mail-preview .mp-att { border: 1px solid var(--border, #d0d7de); border-top: 0; border-radius: 0 0 8px 8px; padding: 10px 14px; display: flex; gap: 8px; flex-wrap: wrap; }
 .mail-preview .mp-chip { display: inline-flex; gap: 6px; align-items: center; border: 1px solid var(--border, #d0d7de); border-radius: 6px; padding: 6px 10px; text-decoration: none; }
 .pre { white-space: pre-wrap; }
+
+/* "Prepare application" progress (2026-12-08) */
+.spinner { display: inline-block; width: 14px; height: 14px; vertical-align: -2px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: jp-spin .8s linear infinite; }
+@keyframes jp-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; border-right-color: currentColor; opacity: .6; } }
+
+/* Job Discovery: collapsible "Search sources" card (Mohamed, 2026-12-08) */
+.collapse-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.collapse-toggle { display: inline-flex; align-items: center; gap: 8px; padding: 4px 6px; }
+.collapse-toggle h2.inline { margin: 0; display: inline; }
+.chev { display: inline-block; transition: transform .15s ease; }
+.chev.open { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .chev { transition: none; } }
+.quick-filters { margin: 0 0 12px; }
+
+/* Command Center sections (Mohamed, 2026-12-09) */
+.section-title { font-size: 14px; font-weight: 600; color: var(--text-2); margin: 18px 0 8px; text-transform: uppercase; letter-spacing: .04em; }
+.metric .metric-sub { margin-top: 4px; }
+.metric.subtle-metric .metric-value { color: var(--text-2); }
+.secondary-metrics { margin: 10px 0 18px; }
+.secondary-metrics a.chip { text-decoration: none; color: inherit; }

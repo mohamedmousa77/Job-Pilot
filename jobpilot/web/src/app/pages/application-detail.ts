@@ -1,5 +1,5 @@
 import { Component, computed, inject, signal } from '@angular/core';
-import { ActivatedRoute, RouterLink } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { I18n, TPipe } from '../i18n/i18n';
 import { Api } from '../core/api';
 import { Auth } from '../core/auth';
@@ -55,6 +55,21 @@ const SUBMITTED = ['Applied', 'No response', 'Acknowledged', 'Screening', 'Asses
           </section>
 
           <section class="card">
+            @if (isSubmitted() && !['Accepted', 'Rejected', 'Withdrawn', 'No response'].includes(d.app.status)) {
+              <div class="manual-box">
+                <b>in {{ 'x.em.li.boxTitle' | t }}</b>
+                <p class="small">{{ 'x.em.li.boxHint' | t }}</p>
+                <div class="actions">
+                  <input class="grow" type="url" placeholder="https://www.linkedin.com/in/..." #liu [attr.aria-label]="'x.em.li.url' | t" />
+                  <input [placeholder]="'x.em.li.name' | t" #lin [attr.aria-label]="'x.em.li.name' | t" />
+                </div>
+                <div class="actions">
+                  <input class="grow" [placeholder]="'x.em.li.reason' | t" #lir maxlength="200" [attr.aria-label]="'x.em.li.reason' | t" />
+                  <label class="small"><input type="checkbox" #lirf /> {{ 'x.em.li.referral' | t }}</label>
+                  <button class="btn primary" (click)="prepareLinkedIn(liu.value, lin.value, lir.value, lirf.checked)" [disabled]="busy() || !liu.value">{{ 'x.em.li.prepare' | t }}</button>
+                </div>
+              </div>
+            }
             @if (canAct() && d.plan?.method === 'manual') {
               <div class="manual-box">
                 <b>{{ 'x.wf.manualTitle' | t }}</b>
@@ -223,6 +238,7 @@ export class ApplicationDetailPage {
   protected ivTypes = ['phone', 'video', 'in-person'];
   protected ivStatuses = ['scheduled', 'completed', 'cancelled', 'rescheduled'];
   protected tab = signal('overview');
+  private deepLinked = false;
   protected d = signal<any>(null);
   protected docs = signal<any>(null);
   protected error = signal('');
@@ -242,6 +258,14 @@ export class ApplicationDetailPage {
   protected bullets = signal<Record<number, number[]>>({});
   protected iv = signal<any>({ round: 1, type: 'video', local_time: '', duration_min: 60, contact: '', meeting_url: '', address: '', notes: '' });
   private id = '';
+  private router = inject(Router);
+  // Mohamed, 2026-12-12: paste the recruiter's LinkedIn profile -> the message is prepared at once and opened for review
+  async prepareLinkedIn(url: string, name: string, reason = '', referral = false) {
+    this.busy.set(true); this.note('');
+    try { const r: any = await this.auth.sensitive(() => this.api.post(`/api/applications/${this.id}/linkedin-message`, { url: url.trim(), name: name.trim(), reason: reason.trim(), referral })); this.router.navigate(['/emails', r.draft_id]); }
+    catch (e: any) { this.note(e?.message ?? 'error', true); }
+    finally { this.busy.set(false); }
+  }
   protected isSubmitted = computed(() => SUBMITTED.includes(this.d()?.app.status));
   protected canAct = computed(() => ['Draft', 'Awaiting approval', 'Approved'].includes(this.d()?.app.status));
   protected messageDrafts = computed(() => (this.docs()?.docs ?? []).filter((x: any) => x.role === 'message'));
@@ -264,6 +288,15 @@ export class ApplicationDetailPage {
       this.d.set(await this.api.get(`/api/applications/${this.id}`));
       this.docs.set(await this.api.get(`/api/applications/${this.id}/documents`));
       this.error.set('');
+      const qp = this.route.snapshot.queryParamMap;
+      if (qp.get('tab') && this.tabs.includes(qp.get('tab')!) && !this.deepLinked) {
+        this.deepLinked = true; this.tab.set(qp.get('tab')!);
+        const docs = (this.docs() as any)?.docs ?? [];
+        const want = qp.get('open');
+        const doc = docs.find((x: any) => x.exists && x.kind === want) ?? (want === 'cover-letter' ? docs.find((x: any) => x.exists && x.kind === 'submission') : null);
+        if (want === 'cover-letter' && !docs.some((x: any) => x.exists && x.kind === 'cover-letter')) this.note(this.i18n.t('x.app.noCoverLetter'));
+        if (doc) await this.openDoc(doc);
+      }
     } catch (e: any) { if (e?.status !== 401) this.error.set(e?.message ?? 'error'); }
   }
   private note(m: string, err = false) { this.msg.set(m); this.msgErr.set(err); }

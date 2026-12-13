@@ -1,7 +1,7 @@
 import { xEn } from './x';
 export const en = {
   app: { name: 'JobPilot', tagline: 'Your personal AI-powered job search command center' },
-  nav: { command: 'Command Center', applications: 'Applications', discovery: 'Job Discovery', agents: 'Agents', statistics: 'Statistics', settings: 'Settings', signOut: 'Sign out' },
+  nav: { command: 'Command Center', applications: 'Applications', emails: 'E-mails', discovery: 'Job Discovery', agents: 'Agents', statistics: 'Statistics', settings: 'Settings', signOut: 'Sign out' },
   common: {
     loading: 'Loading…', retry: 'Retry', error: 'Something went wrong', none: 'None', unknown: 'Unknown', notAvailable: 'Not available',
     phase: 'Phase', plannedIn: 'Planned for phase {n}', open: 'Open', cancel: 'Cancel', confirm: 'Confirm', save: 'Save', yes: 'Yes', no: 'No',

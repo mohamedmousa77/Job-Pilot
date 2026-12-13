@@ -198,7 +198,14 @@ test('e-mail application: failure is recorded honestly; success is confirmed in 
   assert.equal(r.json.execution.result, 'failed', r.text);
   assert.equal((await detail(ids.mailApp)).app.status, 'Approved');
   fs.writeFileSync(fakeState, JSON.stringify({ mode: 'ok', sent: [], inbox: [] }));
-  r = await api('POST', `/api/applications/${ids.mailApp}/execute`, { package_hash: d.package.hash });
+  // 2026-12-11: the application e-mail is listed in E-mails and can be sent from there (= the application's Execute)
+  const listed = (await api('GET', '/api/emails')).json.emails.find(e => e.id === ids.appMail);
+  assert.ok(listed, 'application e-mail listed in E-mails'); assert.equal(listed.kind, 'application-email');
+  const em = (await api('GET', `/api/emails/${ids.appMail}`)).json;
+  assert.equal(em.application_email, true); assert.equal(em.draft.status, 'Approved');
+  r = await api('POST', `/api/emails/${ids.appMail}/execute`, { hash: 'not-the-approved-version' });
+  assert.equal(r.status, 409, 'a different version is refused');
+  r = await api('POST', `/api/emails/${ids.appMail}/execute`, { hash: em.hash });
   assert.equal(r.json.result, 'success', r.text);
   const st = JSON.parse(fs.readFileSync(fakeState, 'utf8'));
   assert.equal(st.sent.length, 1); assert.equal(st.sent[0].to, 'hr@example.test'); assert.ok(st.sent[0].attachments[0].endsWith('CV_IT_2026-12_mid.pdf'));
@@ -213,6 +220,14 @@ test('individual e-mail: approve & execute; unconfirmed send stays "uncertain" a
   assert.equal(r.json.result, 'uncertain', r.text);
   let t = await store.load(TRACKER);
   assert.equal(core.find(t, 'Outbox', ids.followup).status, 'Approved');
+  // 2026-12-09: stuck in the Outlook Outbox -> "Remove from Outlook Outbox": withdrawn, NOT sent, still Approved, can be sent again
+  r = await api('POST', `/api/emails/${ids.followup}/withdraw`, {});
+  assert.equal(r.status, 200, r.text); assert.equal(r.json.result, 'withdrawn');
+  assert.equal(JSON.parse(fs.readFileSync(fakeState, 'utf8')).sent.length, 0, 'the queued copy is gone');
+  t = await store.load(TRACKER);
+  assert.equal(core.find(t, 'Outbox', ids.followup).status, 'Approved', 'withdrawn is never recorded as sent');
+  r = await api('POST', `/api/emails/${ids.followup}/execute`, { hash: e.hash });
+  assert.equal(r.json.result, 'uncertain', 'after withdrawing, it can be sent again: ' + r.text);
   // later reconciliation finds it in Sent Mail -> recorded once
   const st = JSON.parse(fs.readFileSync(fakeState, 'utf8')); st.mode = 'ok'; fs.writeFileSync(fakeState, JSON.stringify(st));
   await app.services.executor.reconcile();
@@ -220,6 +235,7 @@ test('individual e-mail: approve & execute; unconfirmed send stays "uncertain" a
   assert.equal(core.find(t, 'Outbox', ids.followup).status, 'Sent by user');
   r = await api('POST', `/api/emails/${ids.followup}/execute`, { hash: e.hash });
   assert.equal(r.status, 409, 'not sent twice');
+  assert.equal((await api('POST', `/api/emails/${ids.followup}/withdraw`, {})).status, 404, 'nothing left to withdraw');
 });
 
 test('manual-only portal: "Mark as Submitted" records the fact without package approval, needs a fresh password, only once', async () => {
@@ -444,6 +460,177 @@ test('e-mail workflow: no recipient -> research, never approvable; verified recr
   assert.equal((await store.load(TRACKER)).Applications.length, before, 'no application created by research');
   r = await api('POST', `/api/research/${h1.research_id}/discard`, { reason: 'test' });
   assert.equal(r.status, 200, r.text);
+});
+
+test('scheduled send (2026-12-08): approve now, send later; never early, never a changed text, never when badly late; cancel on edit', async () => {
+  assert.equal((await api('POST', '/api/auth/confirm', { password: PASSWORD })).status, 200);
+  const CO = 'JobPilot Schedule Test Co';
+  const BODY = 'Gentile Team Selezione,\n\nvi scrivo per confermare il mio interesse per la posizione di sviluppatore C# a cui mi sono candidato.\n\nCordiali saluti,\nTest Candidate';
+  const url = 'https://www.example-schedule.test/jobs/1';
+  const vid = await store.transact((db) => { const v = { vacancy_id: store.nextId(db, 'Vacancies'), discovered_date: today, company: CO, title: 'C# schedule', source: 'Company site', url, verification: 'Verified', verified_date: today, fit_score: 80, status: 'Verified', origin: 'test', company_key: store.companyKey(CO), url_key: store.urlKey(url) }; db.Vacancies.push(v); return v.vacancy_id; });
+  let r = await api('POST', `/api/vacancies/${vid}/mark-submitted`, { date: today }); assert.equal(r.status, 200, r.text);
+  const aid = r.json.app.app_id;
+  await store.transact((db) => { db.Contacts.push({ contact_id: store.nextId(db, 'Contacts'), name: 'Selezione', company: CO, email: 'jobs@schedule-test.example', email_verification: 'verified', contact_purpose: 'recruitment', info_source: 'https://schedule-test.example/careers', company_key: store.companyKey(CO) }); });
+  const mk = async (name, kind) => { const f = path.join(mailDir, name); fs.writeFileSync(f, `---\nkind: ${kind}\napp_id: ${aid}\nsubject: Candidatura C# ${kind}\nchannel: Email\nto: Selezione <jobs@schedule-test.example>\n---\n${BODY}\n`); return store.transact((db) => core.addDraft(db, { file: f }, { agent: 'test' }).draft_id); };
+  const d1 = await mk('sched-1.md', 'followup1');
+  fs.writeFileSync(fakeState, JSON.stringify({ mode: 'ok', sent: [], inbox: [] }));
+  let e = (await api('GET', `/api/emails/${d1}`)).json; assert.equal(e.state.state, 'ready', JSON.stringify(e.state.problems));
+  r = await api('POST', `/api/emails/${d1}/approve-schedule`, { hash: e.hash, send_at: Date.now() - 1000 });
+  assert.equal(r.status, 400, 'a time in the past is refused');
+  r = await api('POST', `/api/emails/${d1}/approve-schedule`, { hash: e.hash, send_at: Date.now() + 3600000 });
+  assert.equal(r.status, 200, r.text); assert.equal(r.json.scheduled.status, 'scheduled');
+  e = (await api('GET', `/api/emails/${d1}`)).json;
+  assert.equal(e.draft.status, 'Approved'); assert.equal(e.schedule.status, 'scheduled');
+  assert.ok((await api('GET', '/api/emails')).json.emails.find(x => x.id === d1).schedule?.status === 'scheduled', 'the list shows it as scheduled');
+  const sch = app.services.scheduler;
+  await sch.runDue();
+  assert.equal(JSON.parse(fs.readFileSync(fakeState, 'utf8')).sent.length, 0, 'nothing is sent before its time');
+  // due now -> sent through the normal path, confirmed, recorded once
+  app.db.prepare('UPDATE scheduled_sends SET send_at = ? WHERE draft_id = ?').run(Date.now() - 1000, d1);
+  let done = await sch.runDue();
+  assert.deepEqual(done.map(x => x.result), ['success']);
+  assert.equal(JSON.parse(fs.readFileSync(fakeState, 'utf8')).sent.length, 1);
+  assert.equal(core.find(await store.load(TRACKER), 'Outbox', d1).status, 'Sent by user');
+  assert.equal(sch.get(d1).status, 'sent');
+  assert.equal((await sch.runDue()).length, 0, 'never sent twice');
+  // a second e-mail: scheduled, then its text changes on disk -> refused at send time, nothing sent, Mohamed notified
+  const d2 = await mk('sched-2.md', 'followup2');
+  e = (await api('GET', `/api/emails/${d2}`)).json;
+  r = await api('POST', `/api/emails/${d2}/approve-schedule`, { hash: e.hash, send_at: Date.now() + 3600000 }); assert.equal(r.status, 200, r.text);
+  const f2 = path.join(mailDir, 'sched-2.md'); fs.writeFileSync(f2, fs.readFileSync(f2, 'utf8').replace('Cordiali saluti', 'Saluti'));
+  app.db.prepare('UPDATE scheduled_sends SET send_at = ? WHERE draft_id = ?').run(Date.now() - 1000, d2);
+  done = await sch.runDue();
+  assert.equal(done[0].result, 'failed'); assert.equal(sch.get(d2).status, 'failed');
+  assert.equal(JSON.parse(fs.readFileSync(fakeState, 'utf8')).sent.length, 1, 'a changed text is never sent');
+  assert.ok(app.db.prepare('SELECT 1 FROM notifications WHERE title LIKE ?').get(`${d2}: scheduled send NOT sent%`), 'Mohamed is notified');
+  // edited in JobPilot -> approval reset and schedule cancelled at once
+  await store.transact((db) => core.reviseDraft(db, { id: d2, reason: 'test edit', by: 'test' }));
+  e = (await api('GET', `/api/emails/${d2}`)).json;
+  r = await api('POST', `/api/emails/${d2}/approve-schedule`, { hash: e.hash, send_at: Date.now() + 3600000 }); assert.equal(r.status, 200, r.text);
+  r = await api('POST', `/api/emails/${d2}/content`, { content: fs.readFileSync(f2, 'utf8').replace('Saluti', 'Cordiali saluti') }); assert.equal(r.status, 200, r.text);
+  assert.equal(sch.get(d2).status, 'cancelled', 'an edit cancels the schedule');
+  // badly late (JobPilot was off): not sent, Mohamed asked to reschedule
+  e = (await api('GET', `/api/emails/${d2}`)).json;
+  r = await api('POST', `/api/emails/${d2}/approve-schedule`, { hash: e.hash, send_at: Date.now() + 3600000 }); assert.equal(r.status, 200, r.text);
+  app.db.prepare('UPDATE scheduled_sends SET send_at = ? WHERE draft_id = ?').run(Date.now() - 13 * 3600000, d2);
+  done = await sch.runDue();
+  assert.equal(done[0].result, 'missed'); assert.equal(JSON.parse(fs.readFileSync(fakeState, 'utf8')).sent.length, 1);
+  // reschedule and cancel; no session -> refused
+  r = await api('POST', `/api/emails/${d2}/schedule`, { hash: e.hash, send_at: Date.now() + 7200000 }); assert.equal(r.status, 200, r.text);
+  r = await api('POST', `/api/emails/${d2}/schedule/cancel`, {}); assert.equal(r.status, 200, r.text); assert.equal(sch.get(d2).status, 'cancelled');
+  const anon = await req('POST', `/api/emails/${d2}/approve-schedule`, { body: { hash: e.hash, send_at: Date.now() + 3600000 } });
+  assert.ok([401, 403].includes(anon.status), `no session, no schedule (${anon.status})`);
+});
+
+test('confirmation e-mails (2026-12-08): found in the Inbox by company + application words, linked, leads go to the research; no-reply and alerts ignored', async () => {
+  const CO = 'Confirmtest Systems S.r.l.';
+  const url = 'https://www.example-confirm.test/jobs/1';
+  const vid = await store.transact((db) => { const v = { vacancy_id: store.nextId(db, 'Vacancies'), discovered_date: today, company: CO, title: 'Angular dev', source: 'Company site', url, verification: 'Verified', verified_date: today, fit_score: 80, status: 'Verified', origin: 'test', company_key: store.companyKey(CO), url_key: store.urlKey(url) }; db.Vacancies.push(v); return v.vacancy_id; });
+  let r = await api('POST', `/api/vacancies/${vid}/mark-submitted`, { date: today }); assert.equal(r.status, 200, r.text);
+  const aid = r.json.app.app_id; const rid = r.json.research_id;
+  await store.transact((db) => core.updateResearch(db, { id: rid, status: 'Blocked', reason: 'only a form', sources: 'https://confirmtest.example/careers', official_site: 'https://www.confirmtest.example', by: 'test' }));
+  const mail = (id, extra) => ({ entry_id: id, message_id: `<${id}@example.test>`, to: 'me@example.test', received: `${today}T09:00:00`, preview: '', ...extra });
+  fs.writeFileSync(fakeState, JSON.stringify({ mode: 'ok', sent: [], inbox: [], mainInbox: [
+    mail('c1', { subject: 'La tua candidatura per Angular dev presso Confirmtest Systems', from: 'noreply@ats-example.test', from_name: 'ATS Example', preview: 'Grazie per la tua candidatura. Il team la valuterà.' }),
+    mail('c2', { subject: 'Re: aggiornamento', from: 'giulia.rossi@confirmtest.example', from_name: 'Giulia Rossi', preview: 'Abbiamo ricevuto la sua candidatura, la ricontatteremo.' }),
+    mail('c3', { subject: 'Nuove offerte di lavoro per te', from: 'alerts@jobs-example.test', from_name: 'Jobs', preview: 'Confirmtest Systems cerca sviluppatori' }),
+    mail('c4', { subject: 'Your bank statement', from: 'bank@bank-example.test', from_name: 'Bank', preview: 'private' }),
+  ] }));
+  await api('POST', '/api/settings', { outlook: { enabled: true, inbox_filter: true } });
+  r = await api('POST', '/api/mail/sync'); assert.equal(r.status, 200, r.text);
+  const st = JSON.parse(fs.readFileSync(fakeState, 'utf8'));
+  assert.deepEqual(st.mainInbox.map(m => m.entry_id).sort(), ['c3', 'c4'], 'only the two employer messages leave the Inbox');
+  assert.ok(st.lastFilter.companies.includes('Confirmtest Systems') && st.lastFilter.domains.includes('confirmtest.example'), JSON.stringify(st.lastFilter));
+  const t = await store.load(TRACKER);
+  const its = t.Interactions.filter(i => i.app_id === aid);
+  assert.equal(its.filter(i => i.type === 'application-confirmation').length, 2, JSON.stringify(its));
+  const rec = core.find(t, 'Contact_Research', rid);
+  assert.equal(rec.status, 'Research required', 'a lead reopens the Blocked research');
+  assert.match(rec.notes, /LEAD name "Giulia Rossi", address giulia\.rossi@confirmtest\.example/);
+  assert.ok(!/ats-example/.test(rec.notes), 'a no-reply ATS sender is never a lead');
+  assert.ok(!t.Contacts.some(c => c.email === 'giulia.rossi@confirmtest.example'), 'a lead is not a verified contact');
+  r = await api('POST', '/api/mail/sync'); assert.equal(r.json.added, 0, 'nothing duplicated');
+  await api('POST', '/api/settings', { outlook: { enabled: true, inbox_filter: false } });
+});
+
+test('prepare application (2026-12-08): the click is tracked; "ready" only when the run finished and the application exists; then a notification links to its cover letter', async () => {
+  const { createPrepareWatch } = await import('../server/prepare.mjs');
+  const fakeRoot = path.join(tmp, 'prep-root'); const runs = path.join(fakeRoot, 'logs', 'runs'); fs.mkdirSync(runs, { recursive: true });
+  let started = 0;
+  const prep = createPrepareWatch({ db: app.db, root: fakeRoot, tracker: async () => store.load(TRACKER), agents: { runNow: async () => { started++; } }, notify: app.services.notify, logger: null });
+  const CO = 'Prepare Test Co'; const url = 'https://www.example-prepare.test/jobs/1';
+  const vid = await store.transact((db) => { const v = { vacancy_id: store.nextId(db, 'Vacancies'), discovered_date: today, company: CO, title: 'Full stack', source: 'Company site', url, verification: 'Verified', verified_date: today, fit_score: 80, status: 'Verified', origin: 'test', company_key: store.companyKey(CO), url_key: store.urlKey(url) }; db.Vacancies.push(v); return v.vacancy_id; });
+  assert.equal((await api('POST', '/api/auth/confirm', { password: PASSWORD })).status, 200);
+  let r = await api('POST', `/api/vacancies/${vid}/decide`, { decision: 'approved' }); assert.equal(r.status, 200, r.text);
+  const at = Date.now() - 1000;
+  prep.watch(vid, at);
+  let s = prep.status(await store.load(TRACKER), vid, at);
+  assert.equal(s.state, 'starting');
+  // the run starts (log), the agent creates the application and the cover letter, but the run has not finished: still running
+  const stamp = (d) => { const p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}`; };
+  const log = path.join(runs, `${stamp(new Date())}-prepare-applications.log`);
+  fs.writeFileSync(log, `[10:00:00] START task=prepare-applications\n[10:00:01] pending: ${vid}\n`);
+  const aid = await store.transact((db) => { const a = { app_id: store.nextId(db, 'Applications'), vacancy_id: vid, company: CO, company_key: store.companyKey(CO), title: 'Full stack', status: 'Draft', url }; db.Applications.push(a); return a.app_id; });
+  assert.match(String(aid), /^A-\d{4}$/);
+  s = prep.status(await store.load(TRACKER), vid, at);
+  assert.equal(s.state, 'running', 'not ready while the agent is still writing');
+  fs.appendFileSync(log, '[10:04:00] END exit=0\n');
+  s = prep.status(await store.load(TRACKER), vid, at);
+  assert.equal(s.state, 'ready'); assert.equal(s.app_id, aid);
+  await prep.tick();
+  assert.ok(app.db.prepare('SELECT 1 FROM notifications WHERE link = ?').get(`/applications/${aid}?tab=documents&open=cover-letter`), 'notification opens the cover letter');
+  assert.ok(prep.list().find(x => x.vid === vid)?.done, 'finished: kept as done, not watched any more');
+  // a second vacancy approved while another run was already going
+  const vid2 = await store.transact((db) => { const v = { vacancy_id: store.nextId(db, 'Vacancies'), discovered_date: today, company: 'Prepare Test Two', title: 'Dev', source: 'Company site', url: url + '2', verification: 'Verified', verified_date: today, fit_score: 80, status: 'Approved', origin: 'test', company_key: store.companyKey('Prepare Test Two'), url_key: store.urlKey(url + '2') }; db.Vacancies.push(v); return v.vacancy_id; });
+  // the run that was already going ended without it (it was not in that run's list): one more run is started, still watched
+  prep.watch(vid2, Date.now() - 6 * 60000);
+  s = prep.status(await store.load(TRACKER), vid2, Date.now() - 6 * 60000);
+  assert.equal(s.state, 'queued', JSON.stringify(s));
+  await prep.tick();
+  assert.equal(started, 1, 'one more Application Manager run');
+  assert.ok(prep.list().some(x => x.vid === vid2 && x.retries === 1));
+  r = await api('GET', `/api/vacancies/${vid2}/prepare-status`); assert.equal(r.status, 200, r.text);
+  // the bug Mohamed hit: an old click that is not watched (approved 10 minutes ago, no run) must not stay "preparing" forever
+  const old = new Date(Date.now() - 10 * 60000); const p2 = (n) => String(n).padStart(2, '0');
+  const vid3 = await store.transact((db) => { const v = { vacancy_id: store.nextId(db, 'Vacancies'), discovered_date: today, company: 'Prepare Test Three', title: 'Dev', source: 'Company site', url: url + '3', verification: 'Verified', verified_date: today, fit_score: 80, status: 'Approved', origin: 'test', company_key: store.companyKey('Prepare Test Three'), url_key: store.urlKey(url + '3') }; db.Vacancies.push(v); db.Approvals.push({ approval_id: store.nextId(db, 'Approvals'), timestamp: `${old.getFullYear()}-${p2(old.getMonth() + 1)}-${p2(old.getDate())} ${old.toTimeString().slice(0, 8)}`, subject_type: 'Vacancies', subject_id: v.vacancy_id, decision: 'approved', decided_by: 'Mohamed', instruction: 'test' }); return v.vacancy_id; });
+  fs.rmSync(runs, { recursive: true, force: true }); fs.mkdirSync(runs, { recursive: true });
+  s = prep.status(await store.load(TRACKER), vid3);
+  assert.equal(s.state, 'not_started', JSON.stringify(s));
+  // the task cannot be started at all (not registered): said at once
+  prep.watch(vid3, Date.now(), 'Task Scheduler refused: not found');
+  s = prep.status(await store.load(TRACKER), vid3);
+  assert.equal(s.state, 'not_started'); assert.match(s.error, /could not start/);
+});
+
+test('LinkedIn message (2026-12-12): pasted recruiter profile -> message prepared at once, listed as ready, approved like an e-mail, never sent by JobPilot, marked sent by Mohamed', async () => {
+  const aid = await store.transact((db) => { const id = store.nextId(db, 'Applications'); db.Applications.push({ app_id: id, company: 'JobPilot LinkedIn Test Srl', company_key: store.companyKey('JobPilot LinkedIn Test Srl'), title: '.NET Developer', location: 'Torino', work_mode: 'Hybrid', source: 'LinkedIn', url: 'https://www.linkedin.com/jobs/view/999000111/', channel: 'Manual - LinkedIn', cv_version: 'CV_IT_2026-12_v2', status: 'Applied', applied_date: today, followups_sent: 0 }); core.openResearch(db, { app_ids: [id], by: 'test' }); return id; });
+  let r = await api('POST', `/api/applications/${aid}/linkedin-message`, { url: 'https://example.test/in/x' });
+  assert.equal(r.status, 409, 'only a LinkedIn profile link');
+  r = await api('POST', `/api/applications/${aid}/linkedin-message`, { url: 'https://it.linkedin.com/in/Test-Recruiter-77?trk=abc', name: 'Anna Test' });
+  assert.equal(r.status, 200, r.text); const did = r.json.draft_id;
+  const again = await api('POST', `/api/applications/${aid}/linkedin-message`, { url: 'https://www.linkedin.com/in/test-recruiter-77/' });
+  assert.equal(again.json.draft_id, did, 'no duplicate follow-up');
+  const t = await store.load(TRACKER); const d = core.find(t, 'Outbox', did);
+  const c = t.Contacts.find(x => x.linkedin_url === 'https://www.linkedin.com/in/test-recruiter-77/');
+  assert.ok(c && /pasted in JobPilot/.test(c.info_source) && c.contact_purpose === 'hr-person');
+  assert.equal(core.researchFor(t, d).status, 'Contact found', 'no agent time spent looking for an e-mail address');
+  const { meta, body } = store.readDraft(d.file);
+  assert.match(body, /^Gentile Anna Test,/); assert.match(body, /ho appena inviato/); assert.doesNotMatch(body, /senior|Azure|Buongiorno/i); assert.match(body, /in tempi brevi/); assert.match(body, /85 test automatici/); assert.match(body, /trasferirmi a Torino/);
+  r = await api('POST', `/api/emails/${did}/mark-sent`, { hash: 'wrong' }); assert.equal(r.status, 409, 'Mark as sent needs the exact text');
+  assert.ok(meta.connect_note.length <= 200);
+  const list = (await api('GET', '/api/emails')).json.emails.find(e => e.id === did);
+  assert.equal(list.channel, 'linkedin'); assert.equal(list.state, 'ready', JSON.stringify(list.problems));
+  const det = (await api('GET', `/api/emails/${did}`)).json;
+  assert.equal(det.linkedin.url, 'https://www.linkedin.com/in/test-recruiter-77/');
+  r = await api('POST', `/api/emails/${did}/execute`, { hash: det.hash });
+  assert.equal(r.status, 409, 'JobPilot never sends LinkedIn messages');
+  r = await api('POST', `/api/emails/${did}/approve-schedule`, { hash: det.hash, send_at: Date.now() + 3600000 });
+  assert.equal(r.status, 409);
+  r = await api('POST', `/api/emails/${did}/mark-sent`, { hash: det.hash });
+  assert.equal(r.status, 200, r.text);
+  const t2 = await store.load(TRACKER);
+  assert.equal(core.find(t2, 'Outbox', did).status, 'Sent by user'); assert.equal(Number(core.find(t2, 'Applications', aid).followups_sent), 1);
+  fs.rmSync(store.resolvePath(d.file), { force: true });
 });
 
 test('real data untouched: tracker and preferences.json unchanged', () => {

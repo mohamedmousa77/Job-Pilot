@@ -1,5 +1,5 @@
 import { Component, OnInit, computed, inject, signal } from '@angular/core';
-import { Router, RouterLink } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { I18n, TPipe } from '../i18n/i18n';
 import { Api } from '../core/api';
 
@@ -12,8 +12,18 @@ const SUBMITTED = ['Applied', 'No response', 'Acknowledged', 'Screening', 'Asses
 // Columns a submitted application may be dragged to, and the tracker statuses each stands for. Never Approved or Submitted.
 const DROP: Record<string, string[]> = { submitted: ['No response'], replied: ['Acknowledged', 'Screening', 'Assessment'], interview: ['Interview'], offer: ['Offer', 'Accepted'], rejected: ['Rejected'], withdrawn: ['Withdrawn', 'Closed - project on hold'] };
 const VIEW_KEY = 'jobpilot.appsView';
+// Quick groups (Mohamed, 2026-12-08): prepared applications waiting for him are always visible and listed first.
+const TODO = ['Draft', 'Awaiting approval', 'Approved'];
+const CLOSED = ['Accepted', 'Rejected', 'Withdrawn', 'Declined by Mohamed', 'No response', 'Closed - project on hold', 'Closed before applying'];
+type Quick = 'all' | 'todo' | 'active' | 'closed';
+function inQuick(status: string, g: Quick): boolean {
+  if (g === 'todo') return TODO.includes(status);
+  if (g === 'closed') return CLOSED.includes(status);
+  if (g === 'active') return !TODO.includes(status) && !CLOSED.includes(status);
+  return true;
+}
 // E-mail workflow filters (Mohamed, 2026-12-06). Rows are e-mail drafts and contact-research records.
-const MAIL_FILTERS = ['all', 'ready', 'missing', 'research', 'blocked', 'approved', 'sent', 'hidden'];
+const MAIL_FILTERS = ['all', 'ready', 'scheduled', 'missing', 'research', 'blocked', 'approved', 'sent', 'hidden'];
 const HIDDEN = ['discarded', 'superseded', 'rejected'];
 function inMailFilter(e: any, f: string): boolean {
   switch (f) {
@@ -22,6 +32,7 @@ function inMailFilter(e: any, f: string): boolean {
     case 'missing': return e.type === 'email' && !e.recipient && !HIDDEN.includes(e.state) && e.state !== 'sent';
     case 'research': return e.type === 'research' && ['research_required', 'research_in_progress'].includes(e.state);
     case 'blocked': return e.state === 'blocked';
+    case 'scheduled': return e.type === 'email' && e.schedule?.status === 'scheduled';
     case 'approved': return e.type === 'email' && e.state === 'approved';
     case 'sent': return e.type === 'email' && e.state === 'sent';
     case 'hidden': return HIDDEN.includes(e.state);
@@ -34,14 +45,23 @@ function inMailFilter(e: any, f: string): boolean {
   imports: [TPipe, RouterLink],
   template: `
   <div class="page-head">
+    @if (emailsMode) { <div><h1>{{ 'nav.emails' | t }}</h1><p class="muted">{{ 'x.em.pageSubtitle' | t }}</p></div> }
+    @else {
     <div><h1>{{ 'apps.title' | t }}</h1><p class="muted">{{ 'apps.subtitle' | t: { n: all().length } }}</p></div>
     <div class="seg big" role="tablist">
       @for (v of views; track v) { <button role="tab" [class.on]="view() === v" (click)="setView(v)">{{ 'x.views.' + v | t }}</button> }
     </div>
+    }
   </div>
   @if (error()) { <div class="notice error">{{ 'common.error' | t }}: {{ error() }}</div> }
 
   @if (view() !== 'emails') {
+  <div class="quick-filters">
+    <div class="seg" role="tablist">
+      @for (g of quickGroups; track g) { <button role="tab" [class.on]="quick() === g" [attr.aria-selected]="quick() === g" (click)="quick.set(g)">{{ 'x.app.quick.' + g | t: { n: quickCount(g) } }}</button> }
+    </div>
+    @if (quick() === 'todo') { <p class="hint">{{ 'x.app.quickHint' | t }}</p> }
+  </div>
   <div class="filters card">
     <input class="grow" type="search" [placeholder]="'apps.searchPh' | t" [value]="q()" (input)="q.set($any($event.target).value)" [attr.aria-label]="'common.search' | t" />
     @if (view() === 'table') {
@@ -138,6 +158,9 @@ function inMailFilter(e: any, f: string): boolean {
       <div class="seg" role="tablist">
         @for (f of mailFilters; track f) { <button role="tab" [class.on]="mailFilter() === f" (click)="setMailFilter(f)">{{ 'x.em.filters.' + f | t }} <span class="muted small">{{ mailCount(f) }}</span></button> }
       </div>
+      <div class="seg" role="tablist" [attr.aria-label]="'x.em.ch.label' | t">
+        @for (c of channels; track c) { <button role="tab" [class.on]="channel() === c" (click)="setChannel(c)">{{ 'x.em.ch.' + c | t }}</button> }
+      </div>
       <input class="grow" type="search" [placeholder]="'apps.searchPh' | t" [value]="q()" (input)="q.set($any($event.target).value)" [attr.aria-label]="'common.search' | t" />
     </div>
     @if (mailFilter() === 'all') { <p class="hint">{{ 'x.em.hiddenNote' | t }}</p> }
@@ -145,13 +168,14 @@ function inMailFilter(e: any, f: string): boolean {
       <thead><tr><th>ID</th><th>{{ 'x.em.company' | t }}</th><th>{{ 'x.mail.subject' | t }}</th><th>{{ 'x.em.recipient' | t }}</th><th>{{ 'x.app.status' | t }}</th><th>{{ 'apps.cols.id' | t }}</th></tr></thead>
       <tbody>@for (e of mailRows(); track e.id) {
         <tr class="clickable" (click)="openMail(e)">
-          <td class="mono"><a [routerLink]="[e.type === 'research' ? '/research' : '/emails', e.id]" (click)="$event.stopPropagation()">{{ e.id }}</a><br /><span class="muted small">{{ 'x.em.type.' + e.type | t }}</span></td>
+          <td class="mono"><a [routerLink]="[e.type === 'research' ? '/research' : '/emails', e.id]" (click)="$event.stopPropagation()">{{ e.id }}</a><br /><span class="muted small">{{ 'x.em.type.' + (e.channel === 'linkedin' ? 'linkedin' : e.type) | t }}</span></td>
           <td>{{ e.company || '—' }}</td>
           <td>@if (e.type === 'email') { {{ e.subject }} <span class="muted small">{{ e.kind }}</span> } @else { <span class="muted small">{{ e.reason || e.alternatives || ('x.em.research.noDraft' | t) }}</span> }</td>
-          <td>@if (e.recipient) { <span class="pill ok">✓</span> <span class="mono small">{{ e.recipient.email }}</span><br /><span class="muted small">{{ 'x.em.verified' | t }}</span> }
+          <td>@if (e.recipient && e.channel === 'linkedin') { <span class="pill ok">in</span> <span class="small">{{ e.recipient.name || e.recipient.linkedin }}</span><br /><span class="muted small">{{ 'x.em.li.profile' | t }}</span> }
+              @else if (e.recipient) { <span class="pill ok">✓</span> <span class="mono small">{{ e.recipient.email }}</span><br /><span class="muted small">{{ 'x.em.verified' | t }}</span> }
               @else if (e.type === 'email') { <span class="pill warn">!</span> <span class="small">{{ 'x.em.noVerified' | t }}</span>@if (e.recipient_problem) { <br /><span class="muted small">{{ e.recipient_problem }}</span> } }
               @else { <span class="muted small">{{ e.contact_ids || ('x.em.research.none' | t) }}</span> }</td>
-          <td><span class="pill" [class.ok]="['ready', 'sent', 'contact_found', 'approved'].includes(e.state)" [class.warn]="['missing_recipient', 'research_required', 'research_in_progress', 'blocked', 'incomplete'].includes(e.state)">{{ 'x.em.state.' + e.state | t }}</span>@if (e.version) { <span class="muted small"> v{{ e.version }}</span> }</td>
+          <td><span class="pill" [class.ok]="['ready', 'sent', 'contact_found', 'approved'].includes(e.state)" [class.warn]="['missing_recipient', 'research_required', 'research_in_progress', 'blocked', 'incomplete'].includes(e.state)">{{ 'x.em.state.' + e.state | t }}</span>@if (e.schedule?.status === 'scheduled') { <span class="pill ok" title="⏰">⏰ {{ 'x.em.sch.pill' | t: { when: when(e.schedule.send_at) } }}</span> }@if (e.version) { <span class="muted small"> v{{ e.version }}</span> }</td>
           <td class="mono small">{{ e.app_id }}</td></tr>
       } @empty { <tr><td colspan="6" class="empty">{{ 'x.mail.none' | t }}</td></tr> }</tbody>
     </table></div></div>
@@ -164,7 +188,10 @@ export class ApplicationsPage implements OnInit {
   protected router = inject(Router);
   protected columns = COLUMNS;
   protected drops = DROP;
-  protected views: View[] = ['table', 'board', 'emails'];
+  // E-mails have their own page in the menu (Mohamed, 2026-12-09): /emails reuses this component in e-mail mode.
+  private route = inject(ActivatedRoute);
+  protected emailsMode = this.route.snapshot.data['mode'] === 'emails';
+  protected views: View[] = ['table', 'board'];
   protected headers: { key: SortKey; label: string }[] = [
     { key: 'id', label: 'apps.cols.id' }, { key: 'company', label: 'apps.cols.company' }, { key: 'title', label: 'apps.cols.title' },
     { key: 'status', label: 'apps.cols.status' }, { key: 'applied_date', label: 'apps.cols.applied' }, { key: 'source', label: 'apps.cols.source' }, { key: 'fit_score', label: 'apps.cols.score' },
@@ -175,8 +202,13 @@ export class ApplicationsPage implements OnInit {
   protected emails = signal<any[]>([]);
   protected research = signal<any[]>([]);
   protected mailFilters = MAIL_FILTERS;
+  when(ms: number) { return new Date(ms).toLocaleString(undefined, { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }); }
   protected mailFilter = signal<string>(MAIL_FILTERS.includes(new URLSearchParams(location.search).get('filter') ?? '') ? new URLSearchParams(location.search).get('filter')! : 'all');
-  private mailAll = computed(() => [...this.emails(), ...this.research()]);
+  // channel (Mohamed, 2026-12-12): LinkedIn messages live in the same list, with the same status filters
+  protected channels = ['all', 'email', 'linkedin'];
+  protected channel = signal<string>(['email', 'linkedin'].includes(new URLSearchParams(location.search).get('channel') ?? '') ? new URLSearchParams(location.search).get('channel')! : 'all');
+  setChannel(c: string) { this.channel.set(c); }
+  private mailAll = computed(() => [...this.emails(), ...this.research()].filter((e) => this.channel() === 'all' || (this.channel() === 'linkedin' ? e.channel === 'linkedin' : e.channel !== 'linkedin')));
   mailCount(f: string) { return this.mailAll().filter((e) => inMailFilter(e, f)).length; }
   protected mailRows = computed(() => { const q = this.q().trim().toLowerCase(); return this.mailAll().filter((e) => inMailFilter(e, this.mailFilter()) && (!q || [e.id, e.company, e.subject, e.app_id, e.to].some((x: string) => x?.toLowerCase().includes(q)))); });
   setMailFilter(f: string) { this.mailFilter.set(f); }
@@ -185,6 +217,9 @@ export class ApplicationsPage implements OnInit {
   protected q = signal(''); protected column = signal(''); protected status = signal(''); protected source = signal(''); protected mode = signal('');
   protected minScore = signal(''); protected from = signal(''); protected to = signal('');
   protected sort = signal<SortKey>('applied_date'); protected asc = signal(false);
+  protected quickGroups: Quick[] = ['all', 'todo', 'active', 'closed'];
+  protected quick = signal<Quick>((['all', 'todo', 'active', 'closed'] as string[]).includes(new URLSearchParams(location.search).get('group') ?? '') ? new URLSearchParams(location.search).get('group') as Quick : 'all');
+  quickCount(g: Quick) { return this.filtered().filter((a) => inQuick(a.status, g)).length; }
   protected dragging = signal<Card | null>(null);
   protected pending = signal<{ card: Card; column: string; status: string; reason: string } | null>(null);
   protected moveError = signal('');
@@ -200,9 +235,11 @@ export class ApplicationsPage implements OnInit {
       (!this.from() || (a.applied_date ?? '') >= this.from()) && (!this.to() || (!!a.applied_date && a.applied_date <= this.to())));
   });
   protected rows = computed(() => {
-    const list = this.filtered().filter((a) => (!this.column() || a.column === this.column()) && (!this.status() || a.status === this.status()));
+    const list = this.filtered().filter((a) => inQuick(a.status, this.quick()) && (!this.column() || a.column === this.column()) && (!this.status() || a.status === this.status()));
     const k = this.sort(); const dir = this.asc() ? 1 : -1;
     return [...list].sort((x, y) => {
+      const tx = TODO.includes(x.status) ? 0 : 1, ty = TODO.includes(y.status) ? 0 : 1;
+      if (tx !== ty) return tx - ty;   // waiting for Mohamed: always on top
       const a = x[k] ?? '', b = y[k] ?? '';
       if (a === b) return 0;
       if (a === '') return 1; if (b === '') return -1;   // unknown values always last
@@ -214,11 +251,12 @@ export class ApplicationsPage implements OnInit {
     const vac = this.vacancies().filter((v) => !v.application && ['new', 'under_review'].includes(v.board?.column))
       .filter((v) => (!q || [v.id, v.company, v.title].some((x: string) => x?.toLowerCase().includes(q))) && (!this.source() || v.source === this.source()) && (!min || (v.fit_score ?? -1) >= min))
       .map((v) => ({ id: v.id, company: v.company, title: v.title, column: v.board.column, badge: v.board.badge, status: v.status, fit_score: v.fit_score, app: false }));
-    return [...vac, ...this.filtered().map((a) => ({ id: a.id, company: a.company, title: a.title, column: a.column, badge: a.badge, status: a.status, fit_score: a.fit_score, app: true }))];
+    return [...vac, ...this.filtered().filter((a) => inQuick(a.status, this.quick())).map((a) => ({ id: a.id, company: a.company, title: a.title, column: a.column, badge: a.badge, status: a.status, fit_score: a.fit_score, app: true }))];
   });
   private initialView(): View {
+    if (this.route.snapshot.data['mode'] === 'emails') return 'emails';
     const v = new URLSearchParams(location.search).get('view') ?? (() => { try { return localStorage.getItem(VIEW_KEY); } catch { return null; } })();
-    return v === 'board' || v === 'emails' ? v : 'table';
+    return v === 'board' ? 'board' : 'table';
   }
   setView(v: View) { this.view.set(v); try { localStorage.setItem(VIEW_KEY, v); } catch { /* ignore */ } }
   cardsIn(c: string) { return this.cards().filter((k) => k.column === c); }
@@ -233,11 +271,13 @@ export class ApplicationsPage implements OnInit {
   }
   open(id: string) { this.router.navigate(['/applications', id]); }
   async ngOnInit() {
+    // old links (/applications?view=emails&filter=x) now open the E-mails page
+    if (!this.emailsMode && new URLSearchParams(location.search).get('view') === 'emails') { const f = new URLSearchParams(location.search).get('filter'); this.router.navigate(['/emails'], { queryParams: f ? { filter: f } : {}, replaceUrl: true }); return; }
     try {
       const [a, d, e] = await Promise.all([this.api.get<{ applications: App[] }>('/api/applications'), this.api.get<any>('/api/discovery'), this.api.get<any>('/api/emails')]);
       this.all.set(a.applications); this.vacancies.set(d.vacancies); this.emails.set(e.emails); this.research.set(e.research ?? []);
     } catch (e: any) { if (e?.status !== 401) this.error.set(e?.message ?? ''); }
   }
   sortBy(k: SortKey) { if (this.sort() === k) this.asc.update((v) => !v); else { this.sort.set(k); this.asc.set(k !== 'applied_date' && k !== 'fit_score'); } }
-  clear() { for (const s of [this.q, this.column, this.status, this.source, this.mode, this.minScore, this.from, this.to]) s.set(''); }
+  clear() { this.quick.set('all'); for (const s of [this.q, this.column, this.status, this.source, this.mode, this.minScore, this.from, this.to]) s.set(''); }
 }

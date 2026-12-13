@@ -9,7 +9,7 @@ import { Auth } from '../core/auth';
   selector: 'jp-research',
   imports: [TPipe, RouterLink],
   template: `
-  <a routerLink="/applications" [queryParams]="{ view: 'emails' }" class="small">← {{ 'x.email.list' | t }}</a>
+  <a routerLink="/emails" class="small">← {{ 'x.email.list' | t }}</a>
   @if (error()) { <div class="notice error mt">{{ error() }}</div> }
   @if (d(); as d) {
     <div class="page-head mt"><div><h1>{{ 'x.em.research.title' | t: { id: d.research.research_id } }}</h1>
@@ -65,7 +65,7 @@ export class ResearchDetailPage {
     if (!confirm(this.i18n.t('x.em.delConfirm', { id: this.id }))) return;
     const reason = prompt(this.i18n.t('x.em.delReason')) ?? '';
     this.busy.set(true);
-    try { await this.auth.sensitive(() => this.api.post(`/api/research/${this.id}/discard`, { reason })); this.router.navigate(['/applications'], { queryParams: { view: 'emails' } }); }
+    try { await this.auth.sensitive(() => this.api.post(`/api/research/${this.id}/discard`, { reason })); this.router.navigate(['/emails']); }
     catch (e: any) { this.msg.set(e?.message ?? 'error'); }
     finally { this.busy.set(false); }
   }

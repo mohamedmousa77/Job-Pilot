@@ -1,4 +1,4 @@
-// JobPilot configuration. Everything stays inside the JobSearch folder (the repository root).
+/ JobPilot configuration. Everything stays inside the JobSearch folder (the repository root).
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

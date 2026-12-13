@@ -89,6 +89,24 @@ export async function recordSent(draftId, { evidence, date = today() }) {
     return r;
   });
 }
+// Mohamed, 2026-12-12: he pastes the recruiter's LinkedIn profile; the message is prepared at once (no agent).
+export async function prepareLinkedIn(appId, { url, name, reason, style }) {
+  return wrap((db) => core.prepareLinkedInMessage(db, { app_id: appId, url, name, reason, style, via: 'jobpilot' }));
+}
+// He sent the approved LinkedIn message himself: record it (the approved text must be unchanged).
+// Mohamed, 2026-12-12: one click. "Mark as sent" approves this exact text (if not approved yet) and records it as sent.
+export async function markLinkedInSent(draftId, { date = today(), expectedHash = '' }) {
+  return wrap((db) => {
+    const d = core.find(db, 'Outbox', draftId); if (!d) throw new ActionError(`${draftId} not found`, {}, 404);
+    if (!core.isLinkedInDraft(d)) throw new ActionError('Only LinkedIn messages are marked as sent by hand; e-mails are sent by JobPilot.');
+    const h = readDraft(d.file).hash;
+    if (!(d.status === 'Approved' && d.approved_hash === h)) {
+      if (!expectedHash || expectedHash !== h) throw new ActionError('The message changed since you opened it. Review it again.', { current_hash: h });
+      core.decide(db, { id: draftId, decision: 'approved', instruction: `Mohamed clicked "Mark as sent" in JobPilot after sending this exact LinkedIn message himself (${h})`, via: 'jobpilot' });
+    }
+    return core.markSent(db, { id: draftId, date, via: 'jobpilot', instruction: 'Mohamed clicked "Mark as sent" in JobPilot (password confirmed) after sending the approved LinkedIn message himself' });
+  });
+}
 // Mohamed submitted it HIMSELF on a manual-only portal (no package approval needed: nothing was sent by JobPilot).
 export async function recordManualSubmission(id, { date, evidence = '' }) {
   return wrap((db) => core.recordManualSubmission(db, { id, date, via: 'jobpilot', evidence, instruction: 'Mohamed clicked "Mark as Submitted" in JobPilot (password confirmed) after submitting on the original website' }));
@@ -184,6 +202,9 @@ export async function useCv(appId, { cvVersion, docRecord }) {
     return { ok: true, from: old, to: cvVersion };
   });
 }
+
+// Lead from an employer/confirmation e-mail for the company's contact research (not a verified contact).
+export async function addResearchLead(rec) { return wrap((db) => core.addResearchLead(db, rec)); }
 
 export async function logInteraction(rec) {
   return wrap((db) => {

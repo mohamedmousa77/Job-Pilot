@@ -2,11 +2,12 @@
 # Privacy rule (Mohamed, 2026-12-05/06): JobPilot reads ONLY the "Job Search" folders. The only other folders touched:
 #  - [Gmail]/Sent Mail (Posta inviata): searched ONLY by the exact subject + JobPilot id of a message JobPilot just sent,
 #    to confirm the send (evidence) and to copy it into Job Search/Sent Applications;
+#  - Outbox (2026-12-09): ONLY a message carrying a JobPilot id, removed on Mohamed's request when Outlook never sent it;
 #  - Inbox: ONLY when Mohamed enables "inbox filter" in Settings, and ONLY with an Outlook-side filter on the sender
 #    addresses of employers he applied to / replies to JobPilot's subjects; matches are MOVED to Job Search/Employer Replies.
 # COM can technically reach the whole mailbox: this restriction is enforced by this script, not by Outlook.
 param(
-  [Parameter(Mandatory = $true)][ValidateSet('status', 'ensure-folders', 'list', 'send', 'confirm-sent', 'inbox-filter', 'find-test')][string]$Command,
+  [Parameter(Mandatory = $true)][ValidateSet('status', 'ensure-folders', 'list', 'send', 'confirm-sent', 'withdraw-outbox', 'inbox-filter', 'find-test')][string]$Command,
   [string]$JsonFile = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -56,7 +57,7 @@ function Sender($m) { try { if ($m.SenderEmailType -eq 'EX') { return $m.Sender.
 function Item-Json($m, $folderName) {
   $body = ''; try { $body = [string]$m.Body } catch {}
   if ($body.Length -gt 4000) { $body = $body.Substring(0, 4000) }
-  return [ordered]@{ entry_id = $m.EntryID; message_id = (Prop $m $PR_MSGID); in_reply_to = (Prop $m $PR_INREPLY); folder = $folderName; subject = $m.Subject; from = (Sender $m); to = $m.To; received = $m.ReceivedTime.ToString('s'); preview = $body }
+  return [ordered]@{ entry_id = $m.EntryID; message_id = (Prop $m $PR_MSGID); in_reply_to = (Prop $m $PR_INREPLY); folder = $folderName; subject = $m.Subject; from = (Sender $m); from_name = [string]$m.SenderName; to = $m.To; received = $m.ReceivedTime.ToString('s'); preview = $body }
 }
 
 $acc = Get-Account
@@ -94,23 +95,35 @@ switch ($Command) {
     $m.To = [string]$in.to; $m.Subject = [string]$in.subject; $m.Body = [string]$in.body
     foreach ($a in @($in.attachments)) { if ($a) { if (-not (Test-Path $a)) { Fail 'attachment_missing' "Attachment not found: $a" }; [void]$m.Attachments.Add([string]$a) } }
     $m.SendUsingAccount = $acc
+    # UTF-8: with Outlook's default Western European (ISO-8859-1) encoding, characters such as the en dash were replaced
+    # by "-" on the way out (2026-12-07), so the sent text differed from the approved text.
+    try { $m.InternetCodepage = 65001 } catch {}
     try { $m.PropertyAccessor.SetProperty($HDR_JOBPILOT, [string]$in.jobpilot_id) } catch {}
     try { $m.Send() } catch { Fail 'send_failed' "Outlook refused to send: $($_.Exception.Message)" }
     Out-Json ([ordered]@{ ok = $true; queued_at = (Get-Date).ToString('s'); account = $acc.SmtpAddress })
   }
   'confirm-sent' {
-    # Find the message JobPilot just sent: exact subject in the Sent folder, sent after queued_at, carrying our id.
+    # Find the message JobPilot just sent: in the Sent folder, sent after queued_at, carrying our id (X-JobPilot-Id header).
+    # Matching is by the id, not by the exact subject: the mail system may alter characters of the subject
+    # (2026-12-07: en dash sent as "-"). Without an id, a subject that matches after normalising dashes/spaces is accepted.
+    # Only the most recent items (sent after queued_at - 2 min) are looked at; nothing is printed except the match.
     $in = Get-Input
     $sent = Get-SentFolder $store; if (-not $sent) { Fail 'no_sent_folder' 'Sent folder not found' }
     try { $ns.SendAndReceive($false) } catch {}
-    $subj = ([string]$in.subject).Replace("'", "''")
-    $found = $null
-    foreach ($m in $sent.Items.Restrict("[Subject] = '$subj'")) {
+    $dashes = "[" + [string][char]0x2010 + "-" + [string][char]0x2015 + [string][char]0x2212 + "]"; $nbsp = [string][char]0x00A0
+    $norm = { param($x) ((([string]$x) -replace $dashes, '-') -replace ('[\s' + $nbsp + ']+'), ' ').Trim().ToLowerInvariant() }
+    $want = & $norm $in.subject
+    $cutoff = if ($in.queued_at) { ([datetime]$in.queued_at).AddMinutes(-2) } else { (Get-Date).AddDays(-2) }
+    $items = $sent.Items; $items.Sort('[SentOn]', $true)
+    $found = $null; $n = 0
+    foreach ($m in $items) {
+      $n++; if ($n -gt 200) { break }
       if ($m.Class -ne 43) { continue }
+      if ($m.SentOn -lt $cutoff) { break }
       $hdr = Prop $m $PR_HEADERS
-      $idOk = $hdr -match [regex]::Escape([string]$in.jobpilot_id)
-      $timeOk = $true; if ($in.queued_at) { $timeOk = $m.SentOn -ge ([datetime]$in.queued_at).AddMinutes(-2) }
-      if ($idOk -or ($timeOk -and -not $hdr)) { $found = $m; if ($idOk) { break } }
+      $idOk = [bool]$in.jobpilot_id -and (($hdr -match [regex]::Escape([string]$in.jobpilot_id)) -or ((Prop $m $HDR_JOBPILOT) -eq [string]$in.jobpilot_id))
+      if ($idOk) { $found = $m; break }
+      if (-not $found -and -not $hdr -and (& $norm $m.Subject) -eq $want) { $found = $m }
     }
     if (-not $found) { Out-Json ([ordered]@{ ok = $true; confirmed = $false }) }
     $copied = $false
@@ -127,14 +140,41 @@ switch ($Command) {
     $conds = @()
     foreach ($a in @($in.senders)) { if ($a) { $conds += """urn:schemas:httpmail:fromemail"" = '" + ([string]$a).Replace("'", "''") + "'" } }
     foreach ($s in @($in.subjects)) { if ($s) { $conds += """urn:schemas:httpmail:subject"" LIKE '%" + ([string]$s).Replace("'", "''").Replace('%', '') + "%'" } }
+    # Confirmations after a submission (Mohamed, 2026-12-08): the subject names a company he applied to AND reads like an
+    # application message (candidatura, application, ...); or the sender is on the company's own domain.
+    $kw = @(foreach ($w in @($in.confirmation_words)) { if ($w) { """urn:schemas:httpmail:subject"" LIKE '%" + ([string]$w).Replace("'", "''").Replace('%', '') + "%'" } })
+    if ($kw.Count) { foreach ($c in @($in.companies)) { if ($c) { $conds += "(""urn:schemas:httpmail:subject"" LIKE '%" + ([string]$c).Replace("'", "''").Replace('%', '') + "%' AND (" + ($kw -join ' OR ') + "))" } } }
+    foreach ($d in @($in.domains)) { if ($d) { $conds += """urn:schemas:httpmail:fromemail"" LIKE '%@" + ([string]$d).Replace("'", "''").Replace('%', '') + "'" } }
     if ($conds.Count -eq 0) { Out-Json ([ordered]@{ ok = $true; moved = @() }) }
-    for ($i = 0; $i -lt $conds.Count; $i += 20) {
-      $chunk = $conds[$i..([Math]::Min($i + 19, $conds.Count - 1))]
+    for ($i = 0; $i -lt $conds.Count; $i += 8) {
+      $chunk = $conds[$i..([Math]::Min($i + 7, $conds.Count - 1))]
       $q = "@SQL=(" + ($chunk -join ' OR ') + ") AND ""urn:schemas:httpmail:datereceived"" >= '" + $since.ToString('yyyy-MM-dd') + "'"
       $matches = @(); foreach ($m in $inbox.Items.Restrict($q)) { if ($m.Class -eq 43) { $matches += $m } }
       foreach ($m in $matches) { $j = Item-Json $m 'Employer Replies'; [void]$m.Move($dest); $moved += $j }
     }
     Out-Json ([ordered]@{ ok = $true; moved = $moved })
+  }
+  'withdraw-outbox' {
+    # Mohamed, 2026-12-09: "Remove them from outlook". Removes ONE message JobPilot queued that Outlook never sent.
+    # Looks ONLY at items carrying the given X-JobPilot-Id: first in the Sent folder (if it is there it WAS sent: nothing is
+    # removed), then in the Outbox. Only an Outbox item not yet handed to the mail server (Submitted = false) is deleted.
+    $in = Get-Input
+    if (-not ([string]$in.jobpilot_id).StartsWith('JP-')) { Fail 'bad_input' 'jobpilot_id is required' }
+    $want = [string]$in.jobpilot_id
+    $sent = Get-SentFolder $store
+    if ($sent) {
+      $items = $sent.Items; $items.Sort('[SentOn]', $true); $n = 0
+      foreach ($m in $items) { $n++; if ($n -gt 300) { break }; if ($m.Class -ne 43) { continue }; if ((Prop $m $HDR_JOBPILOT) -eq $want -or (Prop $m $PR_HEADERS) -match [regex]::Escape($want)) { Out-Json ([ordered]@{ ok = $true; removed = $false; in_sent = $true; sent_on = $m.SentOn.ToString('s') }) } }
+    }
+    $outbox = $null; try { $outbox = $store.GetDefaultFolder(4) } catch {}
+    if (-not $outbox) { Fail 'no_outbox' 'Outbox folder not found' }
+    $hit = $null; foreach ($m in $outbox.Items) { if ((Prop $m $HDR_JOBPILOT) -eq $want) { $hit = $m; break } }
+    if (-not $hit) { Out-Json ([ordered]@{ ok = $true; removed = $false; in_sent = $false; in_outbox = $false }) }
+    $sub = $false; try { $sub = [bool]$hit.Submitted } catch {}
+    if ($sub) { Fail 'being_sent' 'Outlook is sending this message right now; it cannot be removed.' }
+    $created = $hit.CreationTime.ToString('s')
+    try { $hit.Delete() } catch { Fail 'delete_failed' "Outlook refused to remove it: $($_.Exception.Message)" }
+    Out-Json ([ordered]@{ ok = $true; removed = $true; in_sent = $false; created = $created })
   }
   'find-test' {
     # Self-test only: find the test message JobPilot sent to Mohamed's own address (exact unique subject) in the Inbox

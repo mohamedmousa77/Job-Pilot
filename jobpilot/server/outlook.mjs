@@ -46,8 +46,35 @@ export function matchReply(m, { db, sent }) {
       const apps = db.Applications.filter(a => a.company_key && a.company_key.replace(/\s+/g, '').includes(label));
       const app = latestApp(db, apps.map(a => a.app_id)); if (app) return { app_id: app.app_id, reason: `sender domain ${dom} matches company "${app.company}"` };
     }
+    // The company's official site (from its contact research) has the sender's domain.
+    const r = (db.Contact_Research || []).find(x => x.official_site && siteDomain(x.official_site) && (dom === siteDomain(x.official_site) || dom.endsWith('.' + siteDomain(x.official_site))));
+    if (r) { const app = latestApp(db, String(r.app_ids || '').split(/[,;\s]+/).filter(Boolean)); if (app) return { app_id: app.app_id, reason: `sender domain ${dom} = official site of ${r.company} (${r.research_id})` }; }
+  }
+  // A confirmation after a submission (often from an ATS or a portal): the subject names a company he applied to and
+  // reads like an application message (Mohamed, 2026-12-08). Whole-word match on the normalised company name.
+  if (CONFIRM_RE.test(String(m.subject || ''))) {
+    const subj = ` ${companyKey(m.subject)} `;
+    const apps = db.Applications.filter(a => a.applied_date && a.company_key && a.company_key.length >= 3 && subj.includes(` ${a.company_key} `));
+    const app = latestApp(db, apps.map(a => a.app_id)); if (app) return { app_id: app.app_id, reason: `subject names "${app.company}" (application confirmation)` };
   }
   return null;
+}
+// Words that mark a message about an application (subject or text). Used for the Inbox filter and to classify confirmations.
+export const CONFIRM_WORDS = ['candidatur', 'application', 'applied', 'applying', 'candidat', 'grazie per', 'thank you for', 'thanks for'];
+export const CONFIRM_RE = /candidatur|application|applied|applying|candidat|grazie per|thank(s| you) for/i;
+const CONFIRMATION_TEXT = /(candidatura|application)\s+(è stata\s+)?(ricevuta|inviata|registrata|received|submitted)|abbiamo ricevuto|grazie per (la tua|la sua|aver|averci)|thank(s| you) for (applying|your (application|interest))|we (have )?received your application/i;
+export const isConfirmation = (m) => CONFIRMATION_TEXT.test(`${m.subject || ''}\n${String(m.preview || '').slice(0, 1500)}`);
+export const siteDomain = (url) => { try { return new URL(/^https?:/i.test(url) ? url : `https://${url}`).hostname.replace(/^www\./, '').toLowerCase(); } catch { return ''; } };
+export const isFreeMail = (addr) => FREE_MAIL.test('@' + domainOf(addr));
+export { domainOf };
+// A sender name that looks like a person (two or three capitalised words, no team/role words): a possible recruiter.
+const NOT_PERSON = /\b(team|hr|recruit\w*|career\w*|talent|jobs?|job|lavora|selezione|risorse|umane|info|noreply|no-reply|notific\w*|support|admin|candidature|hiring|people|acquisition|portal|ufficio|staff)\b/i;
+export function personName(n, companyKeyOfApp = '') {
+  const s = String(n || '').replace(/["']/g, '').trim();
+  if (!/^[A-ZÀ-Ý][a-zà-ÿ'’-]+( [A-ZÀ-Ý][a-zà-ÿ'’-]+){1,2}$/.test(s)) return '';
+  if (NOT_PERSON.test(s)) return '';
+  if (companyKeyOfApp && companyKey(s).includes(companyKeyOfApp)) return '';
+  return s;
 }
 function latestApp(db, ids) {
   const apps = db.Applications.filter(a => ids.includes(a.app_id));

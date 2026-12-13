@@ -9,7 +9,7 @@ import {
   ROOT, TRACKER, SHEETS, STATUS, OPEN_APP_STATUSES, CLOSED_APP_STATUSES, load, transact, nextId, log,
   duplicateCheck, companyKey, urlKey, computeNextAction, today, daysBetween, localStamp, dailyBackup, withLock, backupNow, listBackups, verifyBackup, diskStatus,
 } from './lib/store.mjs';
-import { addDraft, reviseDraft, decide, markSent, markSubmitted, recordManualSubmission, openResearch, updateResearch, discardItem, emailState, CONTACT_PURPOSES, claimTask, finishTask, card, queue, dashboard, waitingForMohamed } from './lib/review-core.mjs';
+import { addDraft, reviseDraft, decide, markSent, markSubmitted, recordManualSubmission, openResearch, updateResearch, addResearchLead, discardItem, emailState, CONTACT_PURPOSES, claimTask, finishTask, card, queue, dashboard, waitingForMohamed } from './lib/review-core.mjs';
 
 const [, , cmd, ...rest] = process.argv;
 const args = {}; const sets = [];
@@ -102,6 +102,9 @@ Commands (all output JSON):
                                           verified, contact_purpose recruitment|hr-person, info_source); the approved CV is attached by default
   --- employer contact research (one record per company; starts at submission) ---
   research-open --app A-0001[,A-0002] [--company C]   open (or reuse) the company's research record -> Research required
+                                          (a new application to a company whose research is Blocked reopens it)
+  research-lead --app A-0001 [--address A] [--name N] [--subject S] [--date D] [--source S]
+                                          a lead from an employer e-mail (not verified; reopens Blocked research; no-reply ignored)
   research-update --id R-0001 [--status "Research in progress|Blocked|Contact found"] [--official-site U] [--careers-url U]
                   [--contact-ids C-0001] [--alternatives "form: URL; LinkedIn: URL"] [--sources "URL; URL"] [--reason R] [--draft-ids D-0001]
   email-state --id D-0001                 readiness of an e-mail: state + every reason it is not Ready for Approval
@@ -346,6 +349,10 @@ async function main() {
 
     case 'research-open': {
       const res = await transact(db => openResearch(db, { app_ids: String(args.app || args.apps || '').split(',').map(x => x.trim()).filter(Boolean), company: args.company || '', by: agent, notes: args.note || '' }));
+      return out(res);
+    }
+    case 'research-lead': {
+      const res = await transact(db => addResearchLead(db, { app_id: args.app, address: args.address || '', name: args.name || '', subject: args.subject || '', date: args.date || '', source: args.source || 'e-mail', by: agent }));
       return out(res);
     }
     case 'research-update': {

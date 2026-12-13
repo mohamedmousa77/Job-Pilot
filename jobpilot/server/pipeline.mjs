@@ -69,12 +69,35 @@ export function funnel(db, { minFit = 70, ref = today() } = {}) {
   const manualReady = preApps.filter(a => platformFor(a.url || '').automation !== 'supported');
   const awaitingApproval = preApps.filter(a => a.status === 'Awaiting approval' && platformFor(a.url || '').automation === 'supported');
   const submitted = db.Applications.filter(a => SUBMITTED.includes(a.status));
-  const isEmail = (d) => !['cover-letter', 'application-email'].includes(d.kind);
+  // 2026-12-11: an application sent by e-mail is shown and counted in E-mails (not twice: see apps_ready)
+  const isEmail = (d) => d.kind !== 'cover-letter';
+  const emailApps = new Set(db.Outbox.filter(d => d.kind === 'application-email' && ['Draft', 'Awaiting approval', 'Approved', 'Research required'].includes(d.status)).map(d => d.app_id));
   // Only complete e-mails with a verified recruitment recipient are "awaiting approval" (Mohamed, 2026-12-06).
   const fuAwaiting = db.Outbox.filter(d => isEmail(d) && d.status === 'Awaiting approval' && emailState(db, d).ready);
   const research = (db.Contact_Research || []).filter(r => ['Research required', 'Research in progress'].includes(r.status));
   const sent = db.Outbox.filter(d => isEmail(d) && d.status === 'Sent by user');
+  // Command Center (Mohamed, 2026-12-09): closed postings never count as vacancies; action figures only.
+  const CLOSED_STAGES = ['submitted', 'rejected_by_user', 'unavailable', 'duplicate'];
+  const withApp = new Set(db.Applications.map(a => a.vacancy_id).filter(Boolean));
+  const isClosed = (r) => r.v.verification === 'Expired' || r.c.stage === 'duplicate';   // Unreachable = not confirmed open, not closed
+  // 2026-12-09 (Mohamed: "when I'm done with one vacancy it should be removed from the list"): vacancies already handled
+  // (submitted / in Applications / dismissed) are not counted here and not listed in these views.
+  const handled = (r) => !!r.c.application || ['submitted', 'rejected_by_user'].includes(r.c.stage);
+  const todo = recent.filter(r => !handled(r));
+  const openToday = todo.filter(r => !isClosed(r) && r.v.verification === 'Verified');
+  const unconfirmedToday = todo.filter(r => !isClosed(r) && r.v.verification !== 'Verified');
+  const closedToday = todo.filter(isClosed);
+  // Same rule as the Job Discovery "To decide" tab: no application, not closed, not low fit (< 50).
+  const toDecide = rows.filter(r => !withApp.has(r.v.vacancy_id) && !CLOSED_STAGES.includes(r.c.stage) && !(r.v.fit_score !== '' && r.v.fit_score != null && Number(r.v.fit_score) < 50));
+  const approvedUnsent = db.Outbox.filter(d => isEmail(d) && d.status === 'Approved');
   return {
+    open_today: ids(openToday.map(r => r.v)),
+    unconfirmed_today: ids(unconfirmedToday.map(r => r.v)),
+    closed_today: ids(closedToday.map(r => r.v)),
+    others_today: ids([...unconfirmedToday, ...closedToday].map(r => r.v)),
+    to_decide: ids(toDecide.map(r => r.v)),
+    apps_ready: ids(preApps.filter(a => !emailApps.has(a.app_id))),
+    emails_approved_unsent: ids(approvedUnsent),
     discovered_today: ids(recent.map(r => r.v)),
     evaluated_today: ids(recent.filter(r => r.c.fit != null).map(r => r.v)),
     suitable: ids(by(['suitable', 'awaiting_review'])),

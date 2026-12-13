@@ -9,13 +9,18 @@ interface Overview {
   today: Record<string, any> & { events: { at: string; kind: string; who: string; action: string; item: string; details: string }[] };
   opportunities: Vacancy[]; unavailable: string[]; interviews: any[]; chats_running: number; notifications_unread: number;
 }
+// Command Center (Mohamed, 2026-12-09): the first blocks are only things waiting for him, shown when there is something.
+const ACTIONS = ['apps_ready', 'emails_ready', 'emails_to_send', 'to_decide', 'interviews_in_progress', 'attention'];
+const SECONDARY = ['submitted_applications', 'emails_sent', 'contact_research_required', 'followups_due', 'recent_replies'];
 const METRICS = ['vacancies_discovered', 'vacancies_evaluated', 'suitable_vacancies', 'ready_manual', 'applications_awaiting_approval', 'submitted_applications', 'followups_awaiting_approval', 'contact_research_required', 'emails_sent', 'interviews_in_progress', 'followups_due', 'recent_replies', 'attention'];
 // Every figure opens the records it counts.
 const LINKS: Record<string, { path: string; q?: Record<string, string> }> = {
+  apps_ready: { path: '/applications', q: { group: 'todo' } }, emails_ready: { path: '/emails', q: { filter: 'ready' } }, emails_to_send: { path: '/emails', q: { filter: 'approved' } },
+  to_decide: { path: '/discovery' }, open_today: { path: '/discovery', q: { view: 'open_today' } }, others_today: { path: '/discovery', q: { view: 'others_today' } },
   vacancies_discovered: { path: '/discovery', q: { view: 'discovered_today' } }, vacancies_evaluated: { path: '/discovery', q: { view: 'evaluated_today' } },
   suitable_vacancies: { path: '/discovery', q: { view: 'suitable' } }, ready_manual: { path: '/discovery', q: { view: 'ready_manual' } },
   applications_awaiting_approval: { path: '/discovery', q: { view: 'awaiting_approval' } }, submitted_applications: { path: '/applications', q: { view: 'table' } },
-  followups_awaiting_approval: { path: '/applications', q: { view: 'emails', filter: 'ready' } }, contact_research_required: { path: '/applications', q: { view: 'emails', filter: 'research' } }, emails_sent: { path: '/applications', q: { view: 'emails', filter: 'sent' } },
+  followups_awaiting_approval: { path: '/emails', q: { filter: 'ready' } }, contact_research_required: { path: '/emails', q: { filter: 'research' } }, emails_sent: { path: '/emails', q: { filter: 'sent' } },
   interviews_in_progress: { path: '/applications', q: { view: 'board' } }, followups_due: { path: '/applications', q: { view: 'table' } }, recent_replies: { path: '/applications', q: { view: 'table' } },
 };
 const TODAY = ['jobs_discovered', 'jobs_evaluated', 'documents_prepared', 'approvals', 'submitted', 'emails_sent', 'emails_received'];
@@ -30,22 +35,46 @@ const TODAY = ['jobs_discovered', 'jobs_evaluated', 'documents_prepared', 'appro
   </div>
   @if (error()) { <div class="notice error">{{ 'common.error' | t }}: {{ error() }}</div> }
   @if (data(); as d) {
+    <h2 class="section-title">{{ 'x.cc3.waiting' | t }}</h2>
+    @if (activeActions(d).length) {
     <section class="metrics">
-      @for (m of metrics; track m) {
+      @for (m of activeActions(d); track m) {
         @if (links[m]; as l) {
-          <a class="metric link" [routerLink]="l.path" [queryParams]="l.q || {}">
+          <a class="metric link action" [routerLink]="l.path" [queryParams]="l.q || {}">
             <div class="metric-value">{{ d.metrics[m] }}</div>
-            <div class="metric-label">{{ 'x.wf.m.' + m | t }}</div>
+            <div class="metric-label">{{ 'x.cc3.m.' + m | t }}</div>
           </a>
         } @else {
-          <div class="metric" [class.warn]="m === 'attention' && d.metrics[m] > 0">
+          <a class="metric link warn" href="#attention" (click)="$event.preventDefault(); scrollTo('attention')">
             <div class="metric-value">{{ d.metrics[m] }}</div>
-            <div class="metric-label">{{ 'x.wf.m.' + m | t }}</div>
-          </div>
+            <div class="metric-label">{{ 'x.cc3.m.' + m | t }}</div>
+          </a>
         }
       }
     </section>
-    <p class="hint">{{ 'x.wf.funnelNote' | t }}</p>
+    } @else { <p class="card empty">{{ 'x.cc3.nothing' | t }}</p> }
+
+    <h2 class="section-title">{{ 'x.cc3.search' | t }}</h2>
+    <section class="metrics">
+      <a class="metric link" [routerLink]="links['open_today'].path" [queryParams]="links['open_today'].q">
+        <div class="metric-value">{{ d.metrics['open_today'] }}</div>
+        <div class="metric-label">{{ 'x.cc3.m.open_today' | t }}</div>
+        @if (d.metrics['closed_today'] + d.metrics['unconfirmed_today'] > 0) {
+          <div class="metric-sub small muted">{{ 'x.cc3.others' | t: { n: d.metrics['closed_today'] + d.metrics['unconfirmed_today'], c: d.metrics['closed_today'], u: d.metrics['unconfirmed_today'] } }}</div>
+        }
+      </a>
+      @if (d.metrics['closed_today'] + d.metrics['unconfirmed_today'] > 0) {
+        <a class="metric link subtle-metric" [routerLink]="links['others_today'].path" [queryParams]="links['others_today'].q">
+          <div class="metric-value">{{ d.metrics['closed_today'] + d.metrics['unconfirmed_today'] }}</div>
+          <div class="metric-label">{{ 'x.cc3.m.others_today' | t }}</div>
+        </a>
+      }
+    </section>
+    <div class="chips secondary-metrics">
+      @for (m of secondary; track m) {
+        @if (links[m]; as l) { <a class="chip" [routerLink]="l.path" [queryParams]="l.q || {}"><b>{{ d.metrics[m] }}</b> {{ 'x.wf.m.' + m | t }}</a> }
+      }
+    </div>
 
     <div class="grid-2">
       <section class="card">
@@ -61,7 +90,7 @@ const TODAY = ['jobs_discovered', 'jobs_evaluated', 'documents_prepared', 'appro
           </ul>
         } @else { <p class="empty">{{ 'cc.noEvents' | t }}</p> }
       </section>
-      <section class="card">
+      <section class="card" id="attention">
         <h2>{{ 'cc.attention' | t }}</h2>
         @if (d.attention.length) {
           <ul class="list">@for (a of d.attention; track a.id) { <li><span class="pill warn">{{ a.type }}</span> @if (a.id.startsWith('A-')) { <a [routerLink]="['/applications', a.id]"><b>{{ a.id }}</b></a> } @else if (a.id.startsWith('D-')) { <a [routerLink]="['/emails', a.id]"><b>{{ a.id }}</b></a> } @else { <b>{{ a.id }}</b> } {{ a.text }}</li> }</ul>
@@ -114,6 +143,9 @@ export class CommandCenterPage implements OnInit {
   protected i18n = inject(I18n);
   private api = inject(Api);
   protected metrics = METRICS;
+  protected secondary = SECONDARY;
+  activeActions(d: Overview) { return ACTIONS.filter((m) => (d.metrics[m] ?? 0) > 0); }
+  scrollTo(id: string) { document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
   protected links = LINKS;
   protected today = TODAY;
   protected data = signal<Overview | null>(null);

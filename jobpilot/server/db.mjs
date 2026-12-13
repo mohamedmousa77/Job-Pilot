@@ -55,6 +55,12 @@ export function openDb(file) {
       id INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT NOT NULL, path TEXT NOT NULL, old_value TEXT, new_value TEXT NOT NULL,
       evidence TEXT, status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','failed')),
       created INTEGER NOT NULL, decided INTEGER, note TEXT, UNIQUE (target, path, new_value));
+    -- Scheduled sends (Mohamed, 2026-12-08): an e-mail he approved, to be sent at send_at, ONLY if it is still the exact
+    -- approved text (hash) and still ready. One active schedule per draft.
+    CREATE TABLE IF NOT EXISTS scheduled_sends (
+      draft_id TEXT PRIMARY KEY, send_at INTEGER NOT NULL, hash TEXT NOT NULL, created INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'scheduled' CHECK (status IN ('scheduled','sending','sent','uncertain','failed','cancelled')),
+      updated INTEGER, error TEXT);
   `);
   const v = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get();
   if (!v) db.prepare("INSERT INTO meta (key, value) VALUES ('schema_version', ?)").run(String(SCHEMA_VERSION));

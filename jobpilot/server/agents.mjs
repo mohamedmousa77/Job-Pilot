@@ -11,6 +11,7 @@ const ps = (script) => run('powershell.exe', ['-NoProfile', '-NonInteractive', '
 export const TASKS = {
   'JobSearch-DailyDiscovery': { task: 'daily-discovery', agents: ['orchestrator', 'job-researcher', 'career-analyst', 'tracker-analyst'], ai: true },
   'JobSearch-DailyFollowUp': { task: 'daily-followup', agents: ['orchestrator', 'hr-followup', 'tracker-analyst'], ai: true },
+  'JobSearch-PrepareApplications': { task: 'prepare-applications', agents: ['orchestrator', 'application-manager'], ai: true },
   'JobSearch-WeeklyReport': { task: 'weekly-report', agents: ['orchestrator', 'tracker-analyst'], ai: true },
   'JobSearch-NightlyBackup': { task: 'nightly-backup', agents: [], ai: false },
 };

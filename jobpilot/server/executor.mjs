@@ -89,6 +89,8 @@ export function createExecutor({ db, cfg, notify, logger }) {
     let named;
     try { named = core.draftAttachments(meta).map(x => x.abs); } catch (e) { throw new ActionError(e.message); }
     attachments = [...new Set([...attachments, ...named])];
+    // 2026-12-12: the same file under two names (application CV + the CV named in the e-mail) is attached once
+    { const seen = new Set(); attachments = attachments.filter(f => { let h = f; try { h = crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex'); } catch { /* missing: let Outlook report it */ } if (seen.has(h)) return false; seen.add(h); return true; }); }
     // never a second follow-up of the same kind to the same application
     if (kind === 'email' && d.app_id && /^followup/.test(d.kind)) {
       const t = await load();
@@ -137,12 +139,38 @@ export function createExecutor({ db, cfg, notify, logger }) {
       if (!c.ok || !c.confirmed) continue;
       const evidence = { ...p, sent_on: c.sent_on, message_id: c.message_id, sent_folder: c.folder, confirmed_later: true };
       try {
-        if (r.kind === 'email') await actions.recordSent(p.draft_id, { evidence });
+        if (r.kind === 'email') await actions.recordSent(p.draft_id, { evidence, date: String(c.sent_on || '').slice(0, 10) || undefined });   // the real send date, not the day it was confirmed
         else await actions.recordSubmission(r.item_id, { channel: 'email', evidence });
         finish(r.id, 'success', { evidence, recorded: true });
         notify?.emit('execution', `exec:${r.id}:ok`, `${r.item_id}: sent (confirmed)`, `${p.subject} → ${p.to}`, linkFor(r.item_id));
       } catch (e) { logger?.error?.(e); }
     }
+  }
+
+  // Scheduled sends (2026-12-11): an application e-mail is sent as its application (records the submission).
+  async function executeDraft(draftId, { hash }) {
+    const t = await load(); const d = core.find(t, 'Outbox', draftId);
+    if (d && d.kind === 'application-email') return executeApplication(String(d.app_id || '').split(',')[0].trim(), { packageHash: hash });
+    return executeEmail(draftId, { hash });
+  }
+  // Mohamed, 2026-12-09: "Remove them from outlook then schedule them". An e-mail handed to Outlook that never left the
+  // Outbox ("uncertain") is removed from the Outbox; the execution becomes "failed" with evidence.withdrawn (NOT sent; the table's CHECK allows no new result) and the draft stays
+  // Approved, so it can be sent or scheduled again. If it turns out to be in Sent Mail, it is recorded as sent instead.
+  async function withdraw(draftId) {
+    if (running.has(draftId)) throw new ActionError(`${draftId} is being sent right now.`);
+    const t0 = await load(); const dd = core.find(t0, 'Outbox', draftId);
+    const ids = [draftId, ...(dd && dd.kind === 'application-email' ? [String(dd.app_id || '').split(',')[0].trim()] : [])];
+    const r = db.prepare(`SELECT * FROM executions WHERE item_id IN (${ids.map(() => '?').join(',')}) AND result = 'uncertain' AND method = 'email' ORDER BY id DESC`).get(...ids);
+    if (!r) throw new ActionError(`${draftId} has no unconfirmed send waiting in Outlook.`, {}, 404);
+    const p = JSON.parse(r.evidence || '{}');
+    if (!p.jobpilot_id) throw new ActionError(`Execution #${r.id} has no JobPilot id; remove it from the Outlook Outbox yourself.`);
+    const w = await bridge('withdraw-outbox', { jobpilot_id: p.jobpilot_id });
+    if (!w.ok) throw new ActionError(`Not removed: ${w.message || w.error}`);
+    if (w.in_sent) { await reconcile(); return { ok: true, result: 'already_sent', sent_on: w.sent_on, execution_id: r.id }; }
+    if (!w.removed) throw new ActionError(`${draftId} was not found in the Outlook Outbox or in Sent Mail. Check Outlook before sending it again.`);
+    finish(r.id, 'failed', { evidence: { ...p, withdrawn: true, withdrawn_at: new Date().toISOString(), outbox_created: w.created }, error: 'Removed from the Outlook Outbox on request: NOT sent.' });
+    await actions.recordExecutionProblem(draftId, { result: 'withdrawn', error: `execution #${r.id} removed from the Outlook Outbox (never sent); the draft stays Approved` });
+    return { ok: true, result: 'withdrawn', execution_id: r.id };
   }
 
   async function submitOnPortal(t, a, pkg, cv, hash, platformId, confirmations) {
@@ -203,6 +231,7 @@ export function createExecutor({ db, cfg, notify, logger }) {
       const t = await load();
       const d = core.find(t, 'Outbox', draftId); if (!d) throw new ActionError(`${draftId} not found`, {}, 404);
       if (['cover-letter', 'application-email'].includes(d.kind)) throw new ActionError('This is part of an application: use Approve & Execute on the application.');
+      if (core.isLinkedInDraft(d)) throw new ActionError('JobPilot does not send LinkedIn messages: copy the approved text, send it yourself on LinkedIn, then click "Mark as sent".');
       if (d.status !== 'Approved') throw new ActionError(`${draftId} is ${d.status}; it must be approved first.`);
       if (!hash || hash !== d.approved_hash) throw new ActionError('The e-mail you approved is not the e-mail on disk now. Review it again.');
       return await sendDraft(d, { hash, itemId: draftId, kind: 'email' });
@@ -226,7 +255,7 @@ export function createExecutor({ db, cfg, notify, logger }) {
   }
   const selfTestResult = () => { try { return JSON.parse(getMeta(db, 'outlook_selftest') || 'null'); } catch { return null; } };
 
-  return { plan, executeApplication, executeEmail, reconcile, selfTest, selfTestResult, list, recordManual: async (appId, { packageHash, date }) => {
+  return { plan, executeApplication, executeEmail, executeDraft, reconcile, withdraw, selfTest, selfTestResult, list, recordManual: async (appId, { packageHash, date }) => {
     const t = await load(); const st = core.approvalStatus(t, appId);
     if (!st.valid) throw new ActionError(`Cannot record: ${st.reason}.`);
     if (packageHash !== st.hash) throw new ActionError('The package changed since you opened it.');
