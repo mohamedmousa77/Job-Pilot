@@ -4,6 +4,7 @@
 import { bridge, matchReply, CONFIRM_WORDS, isConfirmation, siteDomain, domainOf, isFreeMail, personName } from './outlook.mjs';
 import * as actions from './actions.mjs';
 import { getSettings, setMeta, getMeta } from './db.mjs';
+import { ingestAlerts } from './indeed.mjs';
 
 export async function syncMail({ db: sqlite, tracker, notify, logger, force = false }) {
   const s = getSettings(sqlite);
@@ -25,6 +26,15 @@ export async function syncMail({ db: sqlite, tracker, notify, logger, force = fa
     const r = await bridge('inbox-filter', { senders, subjects, companies, domains, confirmation_words: CONFIRM_WORDS, since: getMeta(sqlite, 'inbox_filter_last') || new Date(Date.now() - 14 * 86400000).toISOString() });   // first run: last 14 days
     if (r.ok) { moved = r.moved || []; setMeta(sqlite, 'inbox_filter_last', new Date(Date.now() - 3600000).toISOString()); } else logger?.error?.(new Error(`inbox-filter: ${r.message}`));
   }
+  // Mohamed, 2026-12-13: Indeed job-alert mails -> job leads for the Job Researcher (read-only; see indeed.mjs).
+  let indeed = null;
+  try {
+    const ia = await bridge('indeed-alerts', { since: getMeta(sqlite, 'indeed_last') || new Date(Date.now() - 14 * 86400000).toISOString() });
+    if (ia.ok) {
+      indeed = ingestAlerts(ia.items, t); setMeta(sqlite, 'indeed_last', new Date(Date.now() - 86400000).toISOString());
+      if (indeed.new_leads) notify?.emit('indeed_leads', `indeed:${Date.now()}`, `${indeed.new_leads} new job(s) from Indeed alerts`, `${indeed.open_leads} lead(s) waiting for the Job Researcher`, '/discovery');
+    } else logger?.error?.(new Error(`indeed-alerts: ${ia.message}`));
+  } catch (e) { logger?.error?.(e); }
   const list = await bridge('list', { since: new Date(Date.now() - 90 * 86400000).toISOString() });
   if (!list.ok) return { ok: false, error: list.error, message: list.message };
   let added = 0, matched = 0;
@@ -57,7 +67,7 @@ export async function syncMail({ db: sqlite, tracker, notify, logger, force = fa
     }
   }
   setMeta(sqlite, 'mail_last_sync', new Date().toISOString());
-  return { ok: true, added, matched, moved_from_inbox: moved.length };
+  return { ok: true, added, matched, moved_from_inbox: moved.length, indeed };
 }
 // The sender writes from the company's own domain: its official site (contact research) or its name in the domain.
 function ownDomain(from, app, research) {

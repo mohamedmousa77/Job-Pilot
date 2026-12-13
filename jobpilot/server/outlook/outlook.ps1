@@ -5,9 +5,10 @@
 #  - Outbox (2026-12-09): ONLY a message carrying a JobPilot id, removed on Mohamed's request when Outlook never sent it;
 #  - Inbox: ONLY when Mohamed enables "inbox filter" in Settings, and ONLY with an Outlook-side filter on the sender
 #    addresses of employers he applied to / replies to JobPilot's subjects; matches are MOVED to Job Search/Employer Replies.
+#  - Inbox (2026-12-13): READ-ONLY, ONLY Indeed job-alert mails (sender *@jobalert.indeed.com), to turn them into job leads.
 # COM can technically reach the whole mailbox: this restriction is enforced by this script, not by Outlook.
 param(
-  [Parameter(Mandatory = $true)][ValidateSet('status', 'ensure-folders', 'list', 'send', 'confirm-sent', 'withdraw-outbox', 'inbox-filter', 'find-test')][string]$Command,
+  [Parameter(Mandatory = $true)][ValidateSet('status', 'ensure-folders', 'list', 'send', 'confirm-sent', 'withdraw-outbox', 'inbox-filter', 'find-test', 'indeed-alerts')][string]$Command,
   [string]$JsonFile = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -153,6 +154,23 @@ switch ($Command) {
       foreach ($m in $matches) { $j = Item-Json $m 'Employer Replies'; [void]$m.Move($dest); $moved += $j }
     }
     Out-Json ([ordered]@{ ok = $true; moved = $moved })
+  }
+  'indeed-alerts' {
+    # Mohamed, 2026-12-13: "trigger Indeed emails that I receive and find those jobs". READ-ONLY: Outlook filters the
+    # Inbox by the job-alert sender (*@jobalert.indeed.com); only those matches are read, nothing is moved or changed.
+    $in = Get-Input
+    $inbox = $store.GetDefaultFolder(6)
+    $since = if ($in.since) { [datetime]$in.since } else { (Get-Date).AddDays(-14) }
+    $q = "@SQL=""urn:schemas:httpmail:fromemail"" LIKE '%@jobalert.indeed.com' AND ""urn:schemas:httpmail:datereceived"" >= '" + $since.ToString('yyyy-MM-dd') + "'"
+    $out = @()
+    foreach ($m in $inbox.Items.Restrict($q)) {
+      if ($m.Class -ne 43) { continue }
+      $html = ''; try { $html = [string]$m.HTMLBody } catch {}
+      if ($html.Length -gt 400000) { $html = $html.Substring(0, 400000) }
+      $out += [ordered]@{ message_id = (Prop $m $PR_MSGID); entry_id = $m.EntryID; subject = $m.Subject; from = (Sender $m); received = $m.ReceivedTime.ToString('s'); html = $html }
+      if ($out.Count -ge 60) { break }
+    }
+    Out-Json ([ordered]@{ ok = $true; items = $out })
   }
   'withdraw-outbox' {
     # Mohamed, 2026-12-09: "Remove them from outlook". Removes ONE message JobPilot queued that Outlook never sent.

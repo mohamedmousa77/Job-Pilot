@@ -57,16 +57,16 @@ const SUBMITTED = ['Applied', 'No response', 'Acknowledged', 'Screening', 'Asses
           <section class="card">
             @if (isSubmitted() && !['Accepted', 'Rejected', 'Withdrawn', 'No response'].includes(d.app.status)) {
               <div class="manual-box">
-                <b>in {{ 'x.em.li.boxTitle' | t }}</b>
+                <b>{{ 'x.em.li.boxTitle' | t }}</b>
                 <p class="small">{{ 'x.em.li.boxHint' | t }}</p>
                 <div class="actions">
-                  <input class="grow" type="url" placeholder="https://www.linkedin.com/in/..." #liu [attr.aria-label]="'x.em.li.url' | t" />
+                  <input class="grow" type="url" placeholder="https://www.linkedin.com/in/..." #liu (input)="liUrl.set(liu.value)" [attr.aria-label]="'x.em.li.url' | t" />
                   <input [placeholder]="'x.em.li.name' | t" #lin [attr.aria-label]="'x.em.li.name' | t" />
                 </div>
                 <div class="actions">
                   <input class="grow" [placeholder]="'x.em.li.reason' | t" #lir maxlength="200" [attr.aria-label]="'x.em.li.reason' | t" />
                   <label class="small"><input type="checkbox" #lirf /> {{ 'x.em.li.referral' | t }}</label>
-                  <button class="btn primary" (click)="prepareLinkedIn(liu.value, lin.value, lir.value, lirf.checked)" [disabled]="busy() || !liu.value">{{ 'x.em.li.prepare' | t }}</button>
+                  <button class="btn primary" (click)="prepareLinkedIn(liu.value, lin.value, lir.value, lirf.checked)" [disabled]="busy() || !liUrl().trim()">{{ 'x.em.li.prepare' | t }}</button>
                 </div>
               </div>
             }
@@ -78,7 +78,8 @@ const SUBMITTED = ['Applied', 'No response', 'Acknowledged', 'Screening', 'Asses
                   @if (d.app.url) { <a class="btn primary" [href]="d.app.url" target="_blank" rel="noopener noreferrer">{{ 'x.wf.openPosting' | t }} ↗</a> }
                   <label>{{ 'x.wf.markDate' | t }}<input type="date" [value]="manualDate()" [max]="todayIso" (input)="manualDate.set($any($event.target).value)" /></label>
                   <input class="grow" [placeholder]="'x.wf.markEvidence' | t" #mev />
-                  <button class="btn" (click)="markSubmitted(mev.value)" [disabled]="busy()">{{ 'x.wf.markSubmitted' | t }}</button>
+                  <input class="grow" type="url" [placeholder]="'x.em.li.optional' | t" #mli [attr.aria-label]="'x.em.li.url' | t" />
+                  <button class="btn" (click)="markSubmitted(mev.value, mli.value)" [disabled]="busy()">{{ 'x.wf.markSubmitted' | t }}</button>
                 </div>
                 <p class="hint">{{ 'x.wf.markHint' | t }}</p>
               </div>
@@ -113,7 +114,8 @@ const SUBMITTED = ['Applied', 'No response', 'Acknowledged', 'Screening', 'Asses
                   <button class="btn primary" (click)="execute()" [disabled]="busy()">{{ 'x.app.execute' | t }}</button>
                   @if (d.plan?.method === 'manual') {
                     <span class="row-form"><input type="date" [value]="manualDate()" (input)="manualDate.set($any($event.target).value)" [attr.aria-label]="'x.app.submittedDate' | t" />
-                    <button class="btn" (click)="manual()" [disabled]="busy()">{{ 'x.app.submittedManually' | t }}</button></span>
+                    <input type="url" [placeholder]="'x.em.li.optional' | t" #mli2 [attr.aria-label]="'x.em.li.url' | t" />
+                    <button class="btn" (click)="manual(mli2.value)" [disabled]="busy()">{{ 'x.app.submittedManually' | t }}</button></span>
                   }
                 }
               </div>
@@ -244,6 +246,7 @@ export class ApplicationDetailPage {
   protected error = signal('');
   protected msg = signal(''); protected msgErr = signal(false);
   protected busy = signal(false);
+  protected liUrl = signal('');
   protected reason = signal('');
   protected confirmed = signal<string[]>([]);
   protected todayIso = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
@@ -310,13 +313,15 @@ export class ApplicationDetailPage {
   toggleDecl(id: string) { this.confirmed.update((l) => (l.includes(id) ? l.filter((x) => x !== id) : [...l, id])); }
   approve() { return this.run(() => this.api.post(`/api/applications/${this.id}/approve`, { package_hash: this.d().package.hash })); }
   methodOf(ch: string | null) { return /^manual/i.test(ch || '') ? this.i18n.t('x.wf.manual') : /^automated/i.test(ch || '') ? this.i18n.t('x.wf.automated') : this.isSubmitted() ? this.i18n.t('x.wf.unknownMethod') : '—'; }
-  markSubmitted(evidence: string) {
+  markSubmitted(evidence: string, li = '') {
     const date = this.manualDate(); if (!date || !confirm(this.i18n.t('x.wf.markConfirm', { d: date }))) return;
-    return this.run(() => this.api.post(`/api/applications/${this.id}/mark-submitted`, { date, evidence }), () => this.i18n.t('x.wf.markDone'));
+    return this.run(async () => { const r = await this.api.post(`/api/applications/${this.id}/mark-submitted`, { date, evidence }); await this.liAfter(li); return r; }, () => this.i18n.t(li.trim() ? 'x.em.li.markDoneLi' : 'x.wf.markDone'));
   }
   approveExecute() { if (!confirm(this.i18n.t('x.app.executeConfirm'))) return; return this.run(() => this.api.post(`/api/applications/${this.id}/approve-execute`, { package_hash: this.d().package.hash, confirmations: this.confirmed() }), this.execMsg); }
   execute() { if (!confirm(this.i18n.t('x.app.executeConfirm'))) return; return this.run(() => this.api.post(`/api/applications/${this.id}/execute`, { package_hash: this.d().package.approval?.hash ?? this.d().package.hash, confirmations: this.confirmed() }), this.execMsg); }
-  manual() { return this.run(() => this.api.post(`/api/applications/${this.id}/submitted-manually`, { package_hash: this.d().package.approval?.hash, date: this.manualDate() })); }
+  manual(li = '') { return this.run(async () => { const r = await this.api.post(`/api/applications/${this.id}/submitted-manually`, { package_hash: this.d().package.approval?.hash, date: this.manualDate() }); await this.liAfter(li); return r; }, () => this.i18n.t(li.trim() ? 'x.em.li.markDoneLi' : 'x.set.saved')); }
+  // 2026-12-13: optional recruiter LinkedIn pasted while marking submitted -> message prepared (no navigation)
+  private async liAfter(li: string) { if (li.trim()) await this.api.post(`/api/applications/${this.id}/linkedin-message`, { url: li.trim() }); }
   reject() { return this.run(() => this.api.post(`/api/applications/${this.id}/reject`, { reason: this.reason() })); }
   move(status: string, reason: string) { if (status) return this.run(() => this.api.post(`/api/applications/${this.id}/status`, { status, reason })); return; }
   setIv(k: string, v: any) { this.iv.update((x) => ({ ...x, [k]: v })); }
