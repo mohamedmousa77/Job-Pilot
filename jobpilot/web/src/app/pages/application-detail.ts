@@ -107,6 +107,7 @@ const SUBMITTED = ['Applied', 'No response', 'Acknowledged', 'Screening', 'Asses
                 @for (dc of d.plan.declarations; track dc.id) { <label class="check"><input type="checkbox" [checked]="confirmed().includes(dc.id)" (change)="toggleDecl(dc.id)" /> {{ dc.label }}</label> }
               }
               <div class="actions">
+                @if (d.app.url && d.plan?.method !== 'manual') { <a class="btn" [href]="d.app.url" target="_blank" rel="noopener noreferrer">{{ 'x.wf.openPosting' | t }} ↗</a> }
                 @if (d.app.status !== 'Approved' || !d.package.approval?.valid) {
                   <button class="btn" (click)="approve()" [disabled]="busy() || !d.package.can_approve">{{ 'x.app.approve' | t }}</button>
                   <button class="btn primary" (click)="approveExecute()" [disabled]="busy() || !d.package.can_approve">{{ 'x.app.approveExecute' | t }}</button>

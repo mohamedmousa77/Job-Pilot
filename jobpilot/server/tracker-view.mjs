@@ -101,6 +101,9 @@ const safe = (fn) => { try { return fn(); } catch (e) { return { valid: false, r
 export async function applications() {
   const db = await trackerDb();
   const vac = new Map(db.Vacancies.map(v => [v.vacancy_id, v]));
+  // Mohamed, 2026-12-15: an application that is only an e-mail not yet sent lives on the E-mails page alone (no duplicate)
+  const PRE = ['Discovered', 'Draft', 'Awaiting approval', 'Approved'];
+  const mailApps = new Set(db.Outbox.filter(d => d.kind === 'application-email' && ['Draft', 'Awaiting approval', 'Approved', 'Research required'].includes(d.status)).flatMap(d => String(d.app_id || '').split(',').map(s => s.trim())));
   return db.Applications.map(a => {
     const v = vac.get(a.vacancy_id) || {};
     const m = mapApplication(a.status);
@@ -111,6 +114,7 @@ export async function applications() {
       cv_version: a.cv_version || null, fit_score: v.fit_score === undefined || v.fit_score === '' ? null : Number(v.fit_score),
       contract: v.contract || null, salary_status: salaryStatus(v.salary), next_action: a.next_action || null, next_action_date: a.next_action_date || null,
       followups_sent: Number(a.followups_sent || 0), origin: a.origin || null, notes: a.notes || null,
+      email_pending: mailApps.has(a.app_id) && PRE.includes(a.status),
     };
   });
 }

@@ -29,7 +29,7 @@ export const STATUS = {
 export const OPEN_APP_STATUSES = ['Applied', 'Acknowledged', 'Screening', 'Assessment', 'Interview', 'Offer'];
 export const CLOSED_APP_STATUSES = ['Accepted', 'Rejected', 'Withdrawn', 'Declined by Mohamed', 'No response', 'Closed - project on hold', 'Closed before applying'];
 export const ACTIVE_DRAFT_STATUSES = ['Draft', 'Awaiting approval', 'Approved'];
-export const DRAFT_KINDS = ['followup1', 'followup2', 'thank-you', 'outreach', 'reply', 'cover-letter', 'application-email', 'other'];
+export const DRAFT_KINDS = ['followup1', 'followup2', 'thank-you', 'outreach', 'reply', 'cover-letter', 'application-email', 'referral', 'other'];
 
 export const SHEETS = {
   Vacancies: { id: 'vacancy_id', prefix: 'V', cols: ['vacancy_id', 'discovered_date', 'company', 'title', 'location', 'work_mode', 'language', 'seniority', 'contract', 'salary', 'source', 'url', 'posting_date', 'verified_date', 'verification', 'fit_score', 'fit_reason', 'gaps', 'status', 'shortlisted_date', 'user_decision', 'origin', 'notes', 'company_key', 'url_key', 'updated_date', 'apply_method'] },

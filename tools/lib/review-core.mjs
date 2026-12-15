@@ -70,7 +70,7 @@ export function addDraft(db, d, { agent, task } = {}) {
       if (attachDefaultCv(d.file)) ({ meta, hash } = readDraft(d.file));   // the approved CV is attached to every e-mail by default
     }
   }
-  const dup = db.Outbox.find(x => appId && x.app_id === appId && x.kind === kind && ACTIVE_DRAFT_STATUSES.includes(x.status));
+  const dup = db.Outbox.find(x => appId && x.app_id === appId && x.kind === kind && (kind !== 'referral' || x.contact_id === d.contact_id) && ACTIVE_DRAFT_STATUSES.includes(x.status));
   if (dup) return { ok: true, existing: dup.draft_id, note: `An active ${kind} draft already exists for ${appId}; revise it instead of creating a new one.` };
   const rec = {};
   for (const k of SHEETS.Outbox.cols) rec[k] = d[k] ?? meta[k] ?? '';
@@ -711,8 +711,11 @@ export function prepareLinkedInMessage(db, { app_id, url, name = '', reason = ''
   name = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 80) || nameFromLinkedIn(url);
   const extra = (also || []).map(id => find(db, 'Applications', id) || fail(`${id} not found`));
   // no duplicate follow-ups: one active follow-up per application, whatever the channel
-  const kind = Number(a.followups_sent || 0) >= 1 ? 'followup2' : 'followup1';
-  const active = db.Outbox.find(x => appIdsOf(x).includes(app_id) && ['followup1', 'followup2'].includes(x.kind) && [...ACTIVE_DRAFT_STATUSES, 'Research required'].includes(x.status));
+  // Mohamed, 2026-12-15: a referral request (someone who works there) is its own kind, next to the one follow-up to the
+  // recruiter: one active referral message per person, never counted as a follow-up.
+  const kind = style === 'referral' ? 'referral' : Number(a.followups_sent || 0) >= 1 ? 'followup2' : 'followup1';
+  const sameKinds = kind === 'referral' ? ['referral'] : ['followup1', 'followup2'];
+  const active = db.Outbox.find(x => appIdsOf(x).includes(app_id) && sameKinds.includes(x.kind) && (kind !== 'referral' || (isLinkedInDraft(x) && linkedinUrl(readDraft(x.file).meta.linkedin) === li)) && [...ACTIVE_DRAFT_STATUSES, 'Research required'].includes(x.status));
   if (active && isLinkedInDraft(active) && linkedinUrl(readDraft(active.file).meta.linkedin) === li) return { ok: true, existing: active.draft_id, draft_id: active.draft_id };
   if (active) fail(`A follow-up for ${app_id} already exists (${active.draft_id}, ${active.channel || '-'}, ${active.status}). Delete it in E-mails first if you prefer to write to the recruiter on LinkedIn.`, { existing: active.draft_id });
   preChange(`before-linkedin-${app_id}`);
@@ -730,7 +733,9 @@ export function prepareLinkedInMessage(db, { app_id, url, name = '', reason = ''
   const lang = /CV_EN/i.test(a.cv_version || '') ? 'en' : 'it';
   const { body, note } = linkedinMessageText({ a, apps: [a, ...extra], name: name || c.name, lang, style, reason: String(reason || '').slice(0, 200) });
   const slug = String(a.company_key || companyKey(a.company) || 'company').replace(/[^a-z0-9]+/gi, '-').toLowerCase().slice(0, 40);
-  const file = `outbox/followups/${today()}/${app_id}-${slug}-linkedin.md`;
+  // never overwrite another message file (2026-12-15: a referral prepared the same day as the recruiter message)
+  const base = `outbox/followups/${today()}/${app_id}-${slug}-linkedin${kind === 'referral' ? '-referral-' + c.contact_id : ''}`;
+  let file = `${base}.md`; for (let i = 2; fs.existsSync(resolvePath(file)); i++) file = `${base}-${i}.md`;
   fs.mkdirSync(path.dirname(resolvePath(file)), { recursive: true });
   const allIds = [app_id, ...extra.map(x => x.app_id)].join(',');
   const meta = { kind, app_id: allIds, contact_id: c.contact_id, channel: LINKEDIN_CHANNEL, to: `${name || c.name || 'Recruiter'} <${li}>`, linkedin: li, subject: `(LinkedIn message) ${a.title}`, lang, ...(note ? { connect_note: note } : {}), note: 'LinkedIn: JobPilot does not send it. After approval: copy the text, send it yourself on LinkedIn (if you are not connected yet, send the connection request with the short note), then click "Mark as sent".' };

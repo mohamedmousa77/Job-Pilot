@@ -275,7 +275,7 @@ export class ApplicationsPage implements OnInit {
     if (!this.emailsMode && new URLSearchParams(location.search).get('view') === 'emails') { const f = new URLSearchParams(location.search).get('filter'); this.router.navigate(['/emails'], { queryParams: f ? { filter: f } : {}, replaceUrl: true }); return; }
     try {
       const [a, d, e] = await Promise.all([this.api.get<{ applications: App[] }>('/api/applications'), this.api.get<any>('/api/discovery'), this.api.get<any>('/api/emails')]);
-      this.all.set(a.applications); this.vacancies.set(d.vacancies); this.emails.set(e.emails); this.research.set(e.research ?? []);
+      this.all.set(a.applications.filter((x: any) => !x.email_pending)); this.vacancies.set(d.vacancies); this.emails.set(e.emails); this.research.set(e.research ?? []);
     } catch (e: any) { if (e?.status !== 401) this.error.set(e?.message ?? ''); }
   }
   sortBy(k: SortKey) { if (this.sort() === k) this.asc.update((v) => !v); else { this.sort.set(k); this.asc.set(k !== 'applied_date' && k !== 'fit_score'); } }
